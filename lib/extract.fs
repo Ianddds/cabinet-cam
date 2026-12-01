@@ -46,12 +46,15 @@ function(context is Context, queries is map)
         // thickness (a strip narrower than the sheet is thick): machine it from
         // the biggest face that is - the material decides which way is up.
         var tagT = undefined;
+        var grainDir = undefined;   // Cabinet build: the grain's direction in the model (e.g. diagonal corner shelves)
         try silent
         {
             for (var a in getAttributes(context, { "entities" : part }))
             {
                 if (a is map && a.cabinetPart == true && a.thickness is ValueWithUnits)
                     tagT = a.thickness;
+                if (a is map && a.grainDir is array && size(a.grainDir) == 3)
+                    grainDir = vector(a.grainDir[0], a.grainDir[1], a.grainDir[2]);
             }
         }
         if (main != undefined && tagT != undefined)
@@ -91,7 +94,16 @@ function(context is Context, queries is map)
             continue;
 
         const mainPlane = evPlane(context, { "face" : main });
-        const cs = planeToCSys(mainPlane);
+        // x along the tagged grain direction (in the face's plane) when there is one,
+        // so the app can tell which way the grain runs on a part that isn't square
+        // to the model (the app reads grainDir and sets length / width from it)
+        var cs = planeToCSys(mainPlane);
+        if (grainDir != undefined)
+        {
+            const gx = grainDir - mainPlane.normal * dot(grainDir, mainPlane.normal);
+            if (norm(gx) > 0.1)
+                cs = coordSystem(mainPlane.origin, normalize(gx), mainPlane.normal);
+        }
         const bounds = evBox3d(context, { "topology" : part, "cSys" : cs, "tight" : true });
 
         var faces = [];

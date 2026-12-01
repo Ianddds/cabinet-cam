@@ -1,8 +1,9 @@
-// Custom-shape nesting: custom (non-cabinet) parts whose outline isn't a
-// rectangle are fitted by their true outline, at any angle their grain allows,
+// Shape nesting: custom parts whose outline isn't a rectangle, and cabinet parts
+// that fill less than CABINET_SHAPE_FILL of their box (angled / L-shaped corner
+// parts), are fitted by their true outline, at any angle their grain allows,
 // into the space the rectangle nest left on its sheets (new sheets only when
-// nothing fits). Cabinet parts and rectangular custom parts are untouched: the
-// rectangle nester places them first, exactly as before.
+// nothing fits). Other cabinet parts and rectangular custom parts are untouched:
+// the rectangle nester places them first, exactly as before.
 //
 // How a part is fitted: for one angle, the places its corner can go without
 // touching anything are the sheet's usable area less, for every part already
@@ -62,10 +63,15 @@ export function labelPoint(pl, g) {
 }
 
 // Custom part fitted by its outline (only when a rotation step is set).
+// Cabinet parts go by their outline too when their box would waste a lot of sheet
+// (diagonal corner shelves / bottoms / tops with the grain along the face, L-shaped
+// ones); a small notch (toe kick) leaves them to the rectangle nester as before.
+const CABINET_SHAPE_FILL = 0.85;
 export function isShapePart(p, opts) {
   if (!(opts?.shapeStep > 0)) return false;
   if (p.shape !== undefined) return !!p.shape;
-  return !!p.custom && isShapeOutline(p);
+  if (p.custom) return isShapeOutline(p);
+  return !!p.outline && p.outline.length >= 3 && areaOf(p.outline) < p.width * p.height * CABINET_SHAPE_FILL;
 }
 
 // Douglas-Peucker on a closed loop (fewer points to sweep; arcs come in dense)
