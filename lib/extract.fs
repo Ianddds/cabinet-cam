@@ -42,6 +42,51 @@ function(context is Context, queries is map)
                 mainScore = score;
             }
         }
+        // A tagged cabinet part whose largest face isn't across its material's
+        // thickness (a strip narrower than the sheet is thick): machine it from
+        // the biggest face that is - the material decides which way is up.
+        var tagT = undefined;
+        try silent
+        {
+            for (var a in getAttributes(context, { "entities" : part }))
+            {
+                if (a is map && a.cabinetPart == true && a.thickness is ValueWithUnits)
+                    tagT = a.thickness;
+            }
+        }
+        if (main != undefined && tagT != undefined)
+        {
+            const T_TOL = 0.002 * inch;
+            const across = function(face)
+                {
+                    const fcs = planeToCSys(evPlane(context, { "face" : face }));
+                    const fb = evBox3d(context, { "topology" : part, "cSys" : fcs, "tight" : true });
+                    return fb.maxCorner[2] - fb.minCorner[2];
+                };
+            if (abs(across(main) - tagT) > T_TOL)
+            {
+                var best = undefined;
+                var bestArea = 0 * meter ^ 2;
+                var bestScore = -2;
+                for (var f in planar)
+                {
+                    const fa = evArea(context, { "entities" : f });
+                    if (fa < bestArea * (1 - AREA_TIE))
+                        continue;
+                    if (abs(across(f) - tagT) > T_TOL)
+                        continue;
+                    const score = dot(evPlane(context, { "face" : f }).normal, TIE_DIRECTION);
+                    if (fa > bestArea * (1 + AREA_TIE) || score > bestScore)
+                    {
+                        best = f;
+                        bestArea = fa;
+                        bestScore = score;
+                    }
+                }
+                if (best != undefined)
+                    main = best;
+            }
+        }
         if (main == undefined)
             continue;
 

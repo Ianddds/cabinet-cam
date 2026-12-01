@@ -15,18 +15,18 @@ const fr = (v) => fraction(Math.abs(v) < 1e-6 ? 0 : v);
 // fronts: hung on the case, drawn in their own view
 const FRONTS = new Set(['DOOR', 'DRAWER_FACE', 'DOOR_STILE', 'DOOR_RAIL', 'DOOR_PANEL']);
 // parts whose face looks out the front of the cabinet
-const FACING_FRONT = new Set([...FRONTS, 'FF_STILE', 'FF_RAIL', 'FF_INNER_STILE', 'FF_INNER_RAIL', 'FF_BEAD']);
+const FACING_FRONT = new Set([...FRONTS, 'FF_STILE', 'FF_RAIL', 'FF_INNER_STILE', 'FF_INNER_RAIL', 'FF_BEAD', 'BLIND_PANEL']);
 const SIDES = new Set(['SIDE', 'END_PANEL', 'PARTITION', 'FILLER']);
 const DRAWER_BOX = new Set(['DRAWER_SIDE', 'DRAWER_FRONT', 'DRAWER_BACK', 'DRAWER_BOTTOM']);
 // fixed horizontal parts whose height the shop sets at assembly
 const LEVELS = new Set(['BOTTOM', 'TOP', 'FIXED_SHELF', 'STRETCHER', 'NAILER']);
 const ORDER = ['SIDE', 'END_PANEL', 'BOTTOM', 'TOP', 'STRETCHER', 'NAILER', 'BACK', 'PARTITION', 'FIXED_SHELF', 'ADJ_SHELF',
-  'TOE_KICK', 'TOE_SKIN', 'FILLER', 'FF_STILE', 'FF_RAIL', 'FF_INNER_STILE', 'FF_INNER_RAIL', 'FF_BEAD', 'SLIDE_SPACER', 'DRAWER_SIDE', 'DRAWER_FRONT', 'DRAWER_BACK',
+  'TOE_KICK', 'TOE_SKIN', 'FILLER', 'BLIND_PANEL', 'FF_STILE', 'FF_RAIL', 'FF_INNER_STILE', 'FF_INNER_RAIL', 'FF_BEAD', 'SLIDE_SPACER', 'DRAWER_SIDE', 'DRAWER_FRONT', 'DRAWER_BACK',
   'DRAWER_BOTTOM', 'DOOR', 'DRAWER_FACE', 'DOOR_STILE', 'DOOR_RAIL', 'DOOR_PANEL', 'SHELF_NOSE', 'PANEL'];
 const WORDS = {
   SIDE: 'Side', END_PANEL: 'End panel', BOTTOM: 'Bottom', TOP: 'Top', STRETCHER: 'Stretcher', NAILER: 'Nailer', BACK: 'Back',
   PARTITION: 'Partition', FIXED_SHELF: 'Fixed shelf', ADJ_SHELF: 'Adjustable shelf', TOE_KICK: 'Toe kick', TOE_SKIN: 'Toe skin',
-  FILLER: 'Filler', FF_STILE: 'Frame stile', FF_RAIL: 'Frame rail', FF_INNER_STILE: 'Inner frame stile', FF_INNER_RAIL: 'Inner frame rail', FF_BEAD: 'Frame bead', SLIDE_SPACER: 'Slide spacer', DRAWER_SIDE: 'Drawer side',
+  FILLER: 'Filler', BLIND_PANEL: 'Blind panel', FF_STILE: 'Frame stile', FF_RAIL: 'Frame rail', FF_INNER_STILE: 'Inner frame stile', FF_INNER_RAIL: 'Inner frame rail', FF_BEAD: 'Frame bead', SLIDE_SPACER: 'Slide spacer', DRAWER_SIDE: 'Drawer side',
   DRAWER_FRONT: 'Drawer box front', DRAWER_BACK: 'Drawer box back', DRAWER_BOTTOM: 'Drawer bottom', DOOR: 'Door',
   DRAWER_FACE: 'Drawer face', DOOR_STILE: 'Door stile', DOOR_RAIL: 'Door rail', DOOR_PANEL: 'Door panel', SHELF_NOSE: 'Shelf nosing', PANEL: 'Panel',
 };
