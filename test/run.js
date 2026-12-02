@@ -21,7 +21,7 @@ import { parsePP } from '../public/lib/vpp.js';
 import { carve, check as simCheck } from '../public/lib/sim.js';
 import { machineTime } from '../public/lib/machine.js';
 import { DEFAULT_SETTINGS, groupParts, mergeSettings, holdDownOf } from '../public/lib/settings.js';
-import { DEFAULT_LIBRARY, resolveTools } from '../public/lib/tools.js';
+import { DEFAULT_LIBRARY, resolveTools, sharedGap } from '../public/lib/tools.js';
 import { cutListRows, cutListCSV, fraction, guessKind, linealStock, sheetStockParts, placedSize } from '../public/lib/cutlist.js';
 import { applyGrain, splitPart, carryOverrides, effectiveGrain } from '../public/lib/grain.js';
 
@@ -393,7 +393,9 @@ for (const g of groupParts(parts)) {
 // --- cut list ---
 {
   const rows = cutListRows(parts);
-  check(rows.length === 3, `face frame cut list merges identical members into 3 rows (${rows.map((r) => r.qty + 'x' + r.part + ' ' + r.length).join(', ')})`);
+  // identical members merge, but a row per position: left / mid / right stile, top / bottom rail
+  check(rows.length === 5 && ['Left stile', 'Right stile', 'Mid stile', 'Top rail', 'Bottom rail'].every((n) => rows.some((r) => r.part === n)),
+    `face frame cut list: a row per member position (${rows.map((r) => r.qty + 'x' + r.part + ' ' + r.length).join(', ')})`);
   check(rows.reduce((a, r) => a + r.qty, 0) === 10, 'cut list counts all 10 face frame members');
   check(!parts.filter((p) => p.cnc === false).some((p) => p.include), 'face frame parts are not nested');
   check(fraction(23.25) === '23 1/4' && fraction(1.5) === '1 1/2' && fraction(0.71) === '23/32', 'fractions');
@@ -2253,6 +2255,77 @@ function distSeg(p, a, b) {
   const n = nestParts(sheetStockParts(rows.slice(0, 4)), { sheetW: 96, sheetH: 48, trim: 0, endTrim: 0, spacing: 0.125, respectGrain: true, searchMs: 100 });
   const inside = n.sheets.every((sh) => sh.placements.every((pl) => { const z = placedSize(pl); return pl.x >= -1e-6 && pl.y >= -1e-6 && pl.x + z.w <= 96 + 1e-6 && pl.y + z.h <= 48 + 1e-6; }));
   check(n.sheets.length === 3 && !n.unplaced.length && inside, `cut list: the BB shelves need 3 sheets of 96 x 48 (${n.sheets.length})`);
+}
+
+// profile finish allowance: roughing stays the allowance off every edge (and short
+// of through), a full-depth finish pass cuts every edge; shared lines still found
+// with the parts the bit + 2 x allowance apart; nothing gouges a part
+{
+  const all = normalizeAll(sampleKitchen()).parts.filter((p) => p.include);
+  const s0 = structuredClone(DEFAULT_SETTINGS);
+  const tl0 = resolveTools(s0, DEFAULT_LIBRARY, []);
+  const F = 0.025;
+  const tool = { ...tl0.tool, finishAllow: F };
+  const tl = { ...tl0, tool, ...(tl0.dadoTool === tl0.tool ? { dadoTool: tool } : {}) };
+  const r = tool.dia / 2;
+  const segD = (p, a, b) => { const l2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2; const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / l2)) : 0; return Math.hypot(p[0] - a[0] - t * (b[0] - a[0]), p[1] - a[1] - t * (b[1] - a[1])); };
+  let shared = 0, missed = 0, gouge = 0, roughClose = 0, roughThrough = 0;
+  const g = groupParts(all)[0];
+  for (const hold of ['skin', 'tabs']) {
+    for (const sh of nestParts(g.parts, { ...s0.sheet, spacing: sharedGap(tool), commonLine: true, respectGrain: true }).sheets.slice(0, 2)) {
+      const tp = sheetToolpaths(sh, { ...s0, ...tl, commonLine: true, holdDown: hold, tabs: { ...s0.tabs, on: true }, thickness: g.thickness });
+      shared += tp.stats.sharedLength;
+      const full = g.thickness + s0.overcut;
+      const deep = [], rough = [];
+      let pm = null, sec = '';
+      for (const m of tp.moves) {
+        if (m.comment) { sec = m.comment; continue; }
+        if (m.x == null) continue;
+        if (pm && m.g === 1 && (m.op === 'profile' || m.op === 'tab')) {
+          const fin = / finish$/.test(sec);
+          if (fin && ((m.z <= -full + 1e-6 && pm.z <= -full + 1e-6) || m.op === 'tab')) deep.push([[pm.x, pm.y], [m.x, m.y]]);
+          if (!fin && !/^Cut offcut free/.test(sec)) { rough.push([[pm.x, pm.y], [m.x, m.y]]); if (m.z < -g.thickness + 1e-6) roughThrough++; }
+        }
+        pm = m;
+      }
+      const outl = sh.placements.map((pl) => placedGeometry(pl).outline);
+      for (const o of outl) {
+        const loop = offset([o], r, 'miter').sort((a, b) => area([b]) - area([a]))[0];
+        for (let i = 0; i < loop.length; i++) {
+          const a = loop[i], b = loop[(i + 1) % loop.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          for (let t = 0; t <= L; t += 0.5) { const p = [a[0] + ((b[0] - a[0]) * t) / L, a[1] + ((b[1] - a[1]) * t) / L]; if (!deep.some(([u, v]) => segD(p, u, v) < 0.003)) missed++; }
+        }
+      }
+      for (const [a, b] of rough) for (const o of outl) {
+        let d = Infinity;
+        for (let i = 0; i < o.length; i++) d = Math.min(d, segD(a, o[i], o[(i + 1) % o.length]), segD(b, o[i], o[(i + 1) % o.length]));
+        if (d < r - 0.002) gouge++;
+        if (d < r + F - 0.002) roughClose++;
+      }
+    }
+  }
+  check(shared > 50 && missed === 0 && gouge === 0 && roughClose === 0 && roughThrough === 0,
+    `finish allowance: shared ${shared.toFixed(0)}in, edges missed by the finish pass ${missed}, roughing inside the allowance ${roughClose}, through ${roughThrough}, gouges ${gouge}`);
+}
+
+// compression min stepdown deeper than the stepdown: the first profile pass goes to it, with a warning
+{
+  const all = normalizeAll(sampleKitchen()).parts.filter((p) => p.include);
+  const s0 = structuredClone(DEFAULT_SETTINGS);
+  const tl0 = resolveTools(s0, DEFAULT_LIBRARY, []);
+  const tool = { ...tl0.tool, stepdown: 0.25, minStepdown: 0.35 };
+  const tl = { ...tl0, tool, ...(tl0.dadoTool === tl0.tool ? { dadoTool: tool } : {}) };
+  const g = groupParts(all)[0];
+  const sh = nestParts(g.parts, { ...s0.sheet, respectGrain: true }).sheets[0];
+  const tp = sheetToolpaths(sh, { ...s0, ...tl, commonLine: false, holdDown: 'skin', thickness: g.thickness });
+  // the first pass: the first feed along the edge (after the slow plunge entry)
+  let firstProfile = null, pz = null;
+  for (const m of tp.moves) {
+    if (m.op === 'profile' && m.g === 1 && m.z != null && m.z < 0 && pz != null && Math.abs(m.z - pz) < 1e-9) { firstProfile = m; break; }
+    if (m.z != null) pz = m.z;
+  }
+  check(firstProfile && Math.abs(firstProfile.z + 0.35) < 1e-6 && tp.warnings.some((w) => /deeper than its stepdown/.test(w)),
+    `min stepdown over the stepdown: first profile pass ${firstProfile?.z}, warned ${tp.warnings.some((w) => /deeper than its stepdown/.test(w))}`);
 }
 
 console.log(`\npocket lifts after first entry: ${liftTotal} across ${pocketTotal} pockets`);

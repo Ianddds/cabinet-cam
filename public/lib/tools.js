@@ -11,8 +11,12 @@
 //              default 0.85, what pockets have always been cleared at)
 //   peck       drilling: peck depth (in), 0 = one plunge
 //   minStepdown compression bits: the shallowest first pass that still reaches
-//              past the upcut part (in), 0 = off. A routed cut (dado, profile)
-//              whose first pass is shallower gets a warning; drilling is never checked
+//              past the upcut part (in), 0 = off. It wins over the stepdown (a
+//              warning says so). A routed cut (dado, profile) whose first pass is
+//              still shallower gets a warning; drilling is never checked
+//   finishAllow profiles: the roughing passes stay this far off the line and a
+//              last pass at full depth cuts the edge (in), 0 = off. Shared cut
+//              lines then sit the bit + 2x this apart (one roughing slot for both)
 // The library lives on the server (data/tools.json); jobs store the tool ids
 // they use plus a snapshot copy, so old jobs regenerate the same code.
 
@@ -34,7 +38,13 @@ export const TOOL_FIELDS = [
   ['entryFeed', 'Plunge entry ipm', 1], ['entryDepth', 'Plunge entry depth', 0.01], ['drillFeed', 'Plunge ipm (after entry)', 1],
   ['stepdown', 'Stepdown', 0.05], ['stepover', 'Stepover ×D', 0.05], ['peck', 'Peck (0 = off)', 0.05],
   ['minStepdown', 'Min stepdown (compression, 0 = off)', 0.01],
+  ['finishAllow', 'Profile finish allowance (0 = off)', 0.005],
 ];
+
+// Profile finish allowance of a bit (in, 0 = none).
+export const finishAllowOf = (tool) => Math.max(0, Number(tool?.finishAllow) || 0);
+// Shared cut lines: how far apart parts sit (the bit, plus the finish allowance each side).
+export const sharedGap = (tool) => tool.dia + 2 * finishAllowOf(tool);
 
 export function newTool(base = {}, library = []) {
   const id = `t-${Math.random().toString(36).slice(2, 8)}`;

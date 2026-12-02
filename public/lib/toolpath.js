@@ -2,7 +2,7 @@
 // (holes before outlines, smallest parts first), with optional onion skin.
 // Z is relative to the material top (0 = top, negative = into the material);
 // the post-processor shifts it if the machine is zeroed on the table.
-import { stepoverOf } from './tools.js';
+import { stepoverOf, finishAllowOf } from './tools.js';
 import { placedGeometry } from './nest.js';
 import { ensureCCW, ensureCW, bbox, signedArea, pointInPolygon } from './geometry.js';
 import { offset, union, intersect, difference, inRegion, area } from './clip.js';
@@ -16,12 +16,14 @@ function levels(target, step, minFirst = 0) {
   const out = [];
   const n = Math.max(1, Math.ceil(target / step - 1e-6));
   // compression bits: the first pass (the one that cuts the surface) is at
-  // least minFirst, never more than the stepdown; the rest split what's left
-  // equally (once the surface is cut their depth doesn't matter)
+  // least minFirst - even past the stepdown (the bit's min stepdown wins; the
+  // toolpath warns); the rest split what's left equally (once the surface is
+  // cut their depth doesn't matter)
   const first = target / n;
   if (minFirst > 0 && n > 1 && first < minFirst - 1e-9) {
-    const f = Math.min(minFirst, step, target);
+    const f = Math.min(minFirst, target);
     out.push(-f);
+    if (target - f < 1e-6) return out;   // the min stepdown reaches the bottom: one pass
     for (const z of levels(target - f, step)) out.push(z - f);
     return out;
   }
@@ -1763,6 +1765,23 @@ function placeManualTabs(items, tool, opt, list, warnings) {
 }
 
 // a sheet plan's tab spans as arc-length intervals on this (rotated) loop
+// Tab spans (on a part's true path) moved onto its rough path (the same path
+// grown by the finish allowance): each onto the nearest edge, square to it.
+function projectSpans(spans, loop) {
+  const onSeg = (p, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy || 1e-12;
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+    return [a[0] + t * dx, a[1] + t * dy];
+  };
+  return spans.map(([p, q]) => {
+    const m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+    let best = 0, bd = Infinity;
+    for (let i = 0; i < loop.length; i++) { const d = distToSeg(m, loop[i], loop[(i + 1) % loop.length]); if (d < bd) { bd = d; best = i; } }
+    const a = loop[best], b = loop[(best + 1) % loop.length];
+    return [onSeg(p, a, b), onSeg(q, a, b)];
+  });
+}
+
 function spansToIntervals(loop, spans) {
   const out = [];
   let s0 = 0;
@@ -2100,14 +2119,20 @@ function profileItems(sheet, cfg, geo, warnings, pocketsOf = () => []) {
   const tool = cfg.tool;
   const r = tool.dia / 2;
   const T = cfg.thickness;
-  const loopsFor = ({ g, label }) => {
+  // Finish allowance (the bit's finishAllow): the roughing paths (roughLoops) run
+  // that much further off every edge; the finish pass cuts the true paths (loops).
+  // A cutout too small for the rough path is roughed on its finish path.
+  const fin = finishAllowOf(tool);
+  const loopsFor = ({ g, label }, extra = 0) => {
     const out = [];
     for (const h of g.holes) {
       const hb = bbox(h);
-      if (Math.min(hb.w, hb.h) < tool.dia + 1e-3) { warnings.push(`${label}: cutout smaller than the profile tool — skipped`); continue; }
-      for (const inner of offset([h], -r, 'miter')) out.push(cfg.climb ? ensureCW(inner) : ensureCCW(inner));
+      if (Math.min(hb.w, hb.h) < tool.dia + 1e-3) { if (!extra) warnings.push(`${label}: cutout smaller than the profile tool — skipped`); continue; }
+      let inner = extra && Math.min(hb.w, hb.h) >= tool.dia + 2 * extra + 1e-3 ? offset([h], -r - extra, 'miter') : [];
+      if (inner.length !== 1) inner = offset([h], -r, 'miter');
+      for (const l of inner) out.push(cfg.climb ? ensureCW(l) : ensureCCW(l));
     }
-    const outers = offset([g.outline], r, 'miter').sort((a, b) => Math.abs(signedArea(b)) - Math.abs(signedArea(a)));
+    const outers = offset([g.outline], r + extra, 'miter').sort((a, b) => Math.abs(signedArea(b)) - Math.abs(signedArea(a)));
     out.push(cfg.climb ? ensureCCW(outers[0]) : ensureCW(outers[0]));
     return out;
   };
@@ -2122,7 +2147,10 @@ function profileItems(sheet, cfg, geo, warnings, pocketsOf = () => []) {
   const items = geo.map((x, pi) => {
     const a = Math.abs(signedArea(x.g.outline));
     const tabs = tabCfg && (!(tabCfg.maxArea > 0) || a < tabCfg.maxArea) ? tabCfg : null;
-    return { ...x, pi, loops: loopsFor(x), area: a, tabs, center: [(x.g.box.x0 + x.g.box.x1) / 2, (x.g.box.y0 + x.g.box.y1) / 2],
+    const loops = loopsFor(x);
+    let roughLoops = fin > 0 ? loopsFor(x, fin) : loops;
+    if (roughLoops.length !== loops.length) roughLoops = loops;   // (a cutout that splits when grown: rough it on its true path)
+    return { ...x, pi, loops, roughLoops, area: a, tabs, center: [(x.g.box.x0 + x.g.box.x1) / 2, (x.g.box.y0 + x.g.box.y1) / 2],
              pockets: pocketsOf(pi) };
   });
   if (manualTabs) placeManualTabs(items, tool, tabCfg, manualTabs, warnings);
@@ -2780,9 +2808,18 @@ function sheetPlan(sheet, cfg, joinSkip) {
   pb.op = 'profile';
   const skin = usesSkin(cfg) ? Math.max(0, Math.min(cfg.onionSkin || 0, T - 0.01)) : 0;
   const full = T + (cfg.overcut || 0);
-  const roughTarget = skin > 0 ? T - skin : full;
+  // Finish allowance (the bit's finishAllow): the roughing passes run that far off
+  // every edge and stop FIN_WEB short of through (the parts stay held), then one
+  // pass at full depth on the true path cuts the edge and frees the part, with
+  // almost nothing against the bit. It takes the onion skin pass's place.
+  const fin = finishAllowOf(tool);
+  const FIN_WEB = 0.02;
+  const roughTarget = skin > 0 ? T - skin : (fin > 0 ? T - Math.min(FIN_WEB, T / 2) : full);
 
-  const { items, tabMarks, tabPaths } = profileItems(sheet, cfg, geo, warnings, (pi) => (interleave ? plans.filter((pl) => pl.pis.includes(pi)) : []));
+  const { items: finItems, tabMarks, tabPaths } = profileItems(sheet, cfg, geo, warnings, (pi) => (interleave ? plans.filter((pl) => pl.pis.includes(pi)) : []));
+  // the roughing runs on the rough paths (with the tabs moved out onto them)
+  const items = fin > 0 ? finItems.map((x) => ({ ...x, loops: x.roughLoops,
+    tabs: x.tabs && x.tabs.spans ? { ...x.tabs, spans: projectSpans(x.tabs.spans, x.roughLoops[x.roughLoops.length - 1]) } : x.tabs })) : finItems;
   // Shared cut lines: where two parts' outline paths run along the same line
   // (the parts sit exactly the bit apart), that stretch is one cut. Each is
   // recorded on both parts; in each pass whichever part is cut first cuts it.
@@ -3062,18 +3099,23 @@ function sheetPlan(sheet, cfg, joinSkip) {
   // shortest travel within each group. Each group is its own trip across the
   // sheet, so keep the threshold to genuinely small parts (0 = one trip).
   const SMALL = cfg.smallPartArea ?? 50; // sq in
-  const freeing = (zs, note, withPockets = false) => {
+  const freeing = (zs, note, withPockets = false, list = items) => {
     // tabbed parts stay put, so only untabbed small parts need a trip of their own
     const early = (x) => x.area < SMALL && !x.tabs;
     const done = new Set();
-    const st = cfg.commonLine && items.some((x) => x.shared?.length) ? newPass() : null;   // one record per pass, across both groups
-    for (const bucket of [items.filter(early), items.filter((x) => !early(x))]) {
+    const st = cfg.commonLine && list.some((x) => x.shared?.length) ? newPass() : null;   // one record per pass, across both groups
+    for (const bucket of [list.filter(early), list.filter((x) => !early(x))]) {
       runList(bucket, zs, note, withPockets, done, st);
     }
   };
 
   const roughZs = levels(roughTarget, tool.stepdown, tool.minStepdown);
-  if (skin > 0) {
+  if (fin > 0) {
+    pb.comment(`Profiles roughed to ${roughTarget.toFixed(3)}, ${fin.toFixed(3)} off the line${interleave ? ', each part\'s dados first' : ''}`);
+    runList(items, roughZs, null, interleave, new Set(), cfg.commonLine && items.some((x) => x.shared?.length) ? newPass() : null);
+    pb.comment(`Finish passes: full depth on the line (${fin.toFixed(3)} left on each edge)`);
+    freeing([-full], 'finish', false, finItems);
+  } else if (skin > 0) {
     pb.comment(`Profiles to ${roughTarget.toFixed(3)} (onion skin ${skin.toFixed(3)})${interleave ? ', each part\'s dados first' : ''}`);
     runList(items, roughZs, null, interleave, new Set(), cfg.commonLine && items.some((x) => x.shared?.length) ? newPass() : null);
     pb.comment('Onion skin passes');
@@ -3145,6 +3187,11 @@ function sheetPlan(sheet, cfg, joinSkip) {
       const min = Math.min(...pk.map((q) => q.d));
       const names = [...new Set(pk.map((q) => q.label))];
       warnings.push(`Min stepdown: ${pk.length} dado / rabbet pass${pk.length === 1 ? '' : 'es'} start${pk.length === 1 ? 's' : ''} shallower than ${dado.name}'s ${fmt(dado.minStepdown)}" (shallowest ${fmt(min)}") on ${names.slice(0, 4).join(', ')}${names.length > 4 ? '…' : ''} — the top edge may fuzz`);
+    }
+    // min stepdown deeper than the stepdown: the first pass goes to the min stepdown
+    for (const t of [...new Set([dado, tool])]) {
+      if (t?.minStepdown > 0 && t.stepdown > 0 && t.minStepdown > t.stepdown + 1e-6)
+        warnings.push(`Min stepdown: ${t.name}'s min stepdown (${fmt(t.minStepdown)}") is deeper than its stepdown (${fmt(t.stepdown)}") — first passes go ${fmt(t.minStepdown)}" deep`);
     }
     const firstProfile = roughZs.length ? -roughZs[0] : 0;
     if (items.length && shallow(tool, firstProfile)) warnings.push(`Min stepdown: the profiles' first pass is ${fmt(firstProfile)}" deep, shallower than ${tool.name}'s ${fmt(tool.minStepdown)}" — the top edge may fuzz (raise the bit's stepdown so the passes come out deeper)`);

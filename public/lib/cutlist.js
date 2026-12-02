@@ -19,19 +19,55 @@ export function fraction(v, den = 32) {
   return (neg ? '-' : '') + s;
 }
 
+// Face frame members: where they sit, from the part name Cabinet build gives them
+// ("<code>-FF_STILE-L", "-FF_RAIL-M2", a corner's "-FF_STILE-F1-R"): Left / Right /
+// Mid stile, Top / Bottom / Mid rail ('' if it can't be told).
+const FRAME_ROLES = { FF_STILE: 'stile', FF_RAIL: 'rail', FF_INNER_STILE: 'inner stile', FF_INNER_RAIL: 'inner rail' };
+const POSITIONS = { L: 'Left', R: 'Right', T: 'Top', B: 'Bottom', M: 'Mid' };
+export function framePosition(role, name) {
+  if (!FRAME_ROLES[role]) return '';
+  const m = new RegExp(`-${role}-(?:F\\d+-)?([A-Z])\\d*$`).exec(String(name || ''));
+  return m && POSITIONS[m[1]] ? POSITIONS[m[1]] : '';
+}
+
 export function cutListRows(parts) {
-  const rows = parts.filter((p) => p.cnc === false).map((p) => ({
-    material: p.material,
-    qty: p.qty,
-    part: roleName(p.role) || p.name,
-    names: (p.sourceNames || [p.name]).join(', '),
-    cabinets: [...new Set((p.sourceCabinets || [p.cabinet]).filter(Boolean))].join(', '),
-    length: p.width, // normalized parts: width = long side
-    width: p.height,
-    thickness: p.thickness,
-    grain: p.grain,
-    grainSet: p.grainOverride || '',   // picked in the parts list ('' = Auto: the model's grain)
-  }));
+  const rows = [];
+  for (const p of parts.filter((q) => q.cnc === false)) {
+    const names = p.sourceNames || [p.name];
+    const cabs = p.sourceCabinets || [p.cabinet];
+    const base = {
+      material: p.material,
+      length: p.width, // normalized parts: width = long side
+      width: p.height,
+      thickness: p.thickness,
+      grain: p.grain,
+      grainSet: p.grainOverride || '',   // picked in the parts list ('' = Auto: the model's grain)
+    };
+    // face frame members: a row per position (left / mid / right stile, top / mid /
+    // bottom rail), so identical members in different places are listed apart
+    const byPos = new Map();
+    if (FRAME_ROLES[p.role] && names.length === p.qty) {
+      names.forEach((n, i) => {
+        const pos = framePosition(p.role, n);
+        if (!byPos.has(pos)) byPos.set(pos, { names: [], cabs: [] });
+        byPos.get(pos).names.push(n);
+        byPos.get(pos).cabs.push(cabs[i] ?? p.cabinet);
+      });
+    }
+    if (byPos.size) {
+      for (const [pos, g] of byPos) {
+        rows.push({ ...base, qty: g.names.length,
+          part: pos ? `${pos} ${FRAME_ROLES[p.role]}` : roleName(p.role),
+          names: g.names.join(', '),
+          cabinets: [...new Set(g.cabs.filter(Boolean))].join(', ') });
+      }
+      continue;
+    }
+    rows.push({ ...base, qty: p.qty,
+      part: roleName(p.role) || p.name,
+      names: names.join(', '),
+      cabinets: [...new Set(cabs.filter(Boolean))].join(', ') });
+  }
   return rows.sort((a, b) => a.material.localeCompare(b.material) || a.part.localeCompare(b.part) || b.length - a.length || b.width - a.width);
 }
 

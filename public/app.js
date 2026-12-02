@@ -5,7 +5,7 @@ import { placeShapes, isShapePart, labelPoint, SHAPE_ORDERS } from './lib/shapes
 import { sheetToolpaths, sheetTabs, minTabsFor, screwR, rectsOutline, screwCheck, offcutCutLines, tabOnPaths } from './lib/toolpath.js';
 import { post, postWithWarnings, fileExtension, SBP_MAX_TOOL, toolNumberOk } from './lib/post.js';
 import { parsePP } from './lib/vpp.js';
-import { DEFAULT_LIBRARY, TOOL_FIELDS, newTool, resolveTools } from './lib/tools.js';
+import { DEFAULT_LIBRARY, TOOL_FIELDS, newTool, resolveTools, sharedGap, finishAllowOf } from './lib/tools.js';
 import { cutListRows, cutListCSV, fraction, roleName, guessKind, linealStock, sheetStockParts, sheetMapSvg } from './lib/cutlist.js';
 import { layoutsHTML } from './lib/printsheets.js';
 import { constructionHTML } from './lib/construction.js';
@@ -699,6 +699,7 @@ function settingsProblems(s, tl) {
   const out = [...tl.notes];
   const dado = tl.dadoTool;
   if (!tl.tool) return ['No profile tool: add one to the tool library'];
+  if (s.sheet.spacing < tl.tool.dia + finishAllowOf(tl.tool) && finishAllowOf(tl.tool) > 0 && s.sheet.spacing >= tl.tool.dia) out.push(`Part spacing (${s.sheet.spacing}) is less than the profile tool plus its finish allowance (${(tl.tool.dia + finishAllowOf(tl.tool)).toFixed(3)}); the roughing passes will reach the next part.`);
   if (!s.commonLine && s.sheet.spacing < tl.tool.dia) out.push(`Part spacing (${s.sheet.spacing}) is less than the profile tool diameter (${tl.tool.dia}); neighbouring cuts will overlap.`);
   if (!s.commonLine && s.sheet.spacing < dado.dia + 0.05) out.push(`Part spacing (${s.sheet.spacing}) is less than the dado bit plus 0.05": open-ended dados can't run half the bit past the edge without reaching the next part.`);
   if (usesSkin(s) && !(s.onionSkin >= 0.01)) out.push('Onion skin under 0.01" usually tears through (0 = no skin pass; pick Tabs or Nothing instead).');
@@ -746,8 +747,9 @@ function nestGroups() {
   const s = job.settings;
   const rs = s.remnants || {};
   const base = { ...s.sheet, respectGrain: s.respectGrain, shapeStep: s.shapeStep ?? 15, shapeFlip: s.shapeFlip !== false, shapeSpacing: s.sheet.spacing, remnantTrim: rs.trim ?? 0.25, remnantMin: { side: rs.minSide ?? 8, area: rs.minArea ?? 288 } };
-  // shared cut lines: parts sit exactly the profile bit apart, so facing edges are one cut
-  if (s.commonLine) { base.spacing = resolveTools(s, library, job.toolSnapshot || []).tool.dia; base.commonLine = true; }
+  // shared cut lines: parts sit exactly the profile bit apart (plus its finish
+  // allowance each side), so facing edges are one roughing cut
+  if (s.commonLine) { base.spacing = sharedGap(resolveTools(s, library, job.toolSnapshot || []).tool); base.commonLine = true; }
   // screw hold-downs: one near each corner of the parts' area and one at its centre
   if (s.screws?.on) base.screws = { R: screwR(s.screws), dados: s.screws.dados !== false };
   return groupParts(applyGrain(runParts().filter((p) => p.include && p.qty > 0))).map((g) => {
@@ -1093,7 +1095,7 @@ async function runNestNow(run) {
     const mat = g.material.replace(/[^\w-]+/g, '_');
     const mkey = manualKey(key, kept);
     const sheets = nest.sheets.map((sheet, i) => {
-      applyMoves(sheet, job.manualMoves?.[mkey]?.[i], { gap: cfg.commonLine ? cfg.tool.dia : cfg.sheet.spacing, remnantMin: nestOpts.remnantMin, edits: job.layoutEdits?.[mkey]?.[i], partOf: (k) => g.parts.find((p) => partKey(p) === k) });
+      applyMoves(sheet, job.manualMoves?.[mkey]?.[i], { gap: cfg.commonLine ? sharedGap(cfg.tool) : cfg.sheet.spacing, remnantMin: nestOpts.remnantMin, edits: job.layoutEdits?.[mkey]?.[i], partOf: (k) => g.parts.find((p) => partKey(p) === k) });
       applyManualScrews(sheet, job.manualScrews?.[mkey]?.[i]);
       sheet.tabsManual = job.manualTabs?.[mkey]?.[i] || undefined;
       const rno = sheet.remnant && (remnants.find((r) => r.id === sheet.remnant.id)?.no ?? nestOpts.remnants.find((r) => r.id === sheet.remnant.id)?.no ?? kept?.stock?.find((r) => r.id === sheet.remnant.id)?.no);
@@ -1645,7 +1647,7 @@ function wireTabEdit(item, svgEl, fy) {
 // ---------- moving parts by hand ----------
 // Kept like hand-placed screws: job.manualMoves[nest key | layout][sheet index]
 // = { "part id#copy": { x, y } }. A new layout starts from the nest's again.
-const partGap = (cfg, a, b) => (cfg.commonLine && !a.xf && !(b && b.xf) ? cfg.tool.dia : cfg.sheet.spacing);
+const partGap = (cfg, a, b) => (cfg.commonLine && !a.xf && !(b && b.xf) ? sharedGap(cfg.tool) : cfg.sheet.spacing);
 function setSheetMoves(item, moves) {
   job.manualMoves = job.manualMoves || {};
   const m = (job.manualMoves[item.mkey] = job.manualMoves[item.mkey] || {});
@@ -1658,7 +1660,7 @@ function setSheetMoves(item, moves) {
 // the sheet again from its nest layout, hand moves and added / removed parts
 function refreshSheet(item) {
   const rmin = { side: job.settings.remnants?.minSide ?? 8, area: job.settings.remnants?.minArea ?? 288 };
-  applyMoves(item.sheet, job.manualMoves?.[item.mkey]?.[item.idx], { gap: item.cfg.commonLine ? item.cfg.tool.dia : item.cfg.sheet.spacing, remnantMin: rmin,
+  applyMoves(item.sheet, job.manualMoves?.[item.mkey]?.[item.idx], { gap: item.cfg.commonLine ? sharedGap(item.cfg.tool) : item.cfg.sheet.spacing, remnantMin: rmin,
     edits: job.layoutEdits?.[item.mkey]?.[item.idx], partOf: (k) => item.group.parts.find((p) => partKey(p) === k) });
   dropToolpaths(item);
 }
