@@ -86,7 +86,7 @@
         </div>
         <label class="check"><input type="checkbox" data-path="respectGrain" /> Respect grain (sheet grain along X)</label>
         <label class="check" title="Custom shapes with nothing cut into one face (no dados or pockets; through holes are fine) may be turned over to fit better. The grain still runs the same way; the other face ends up on top."><input type="checkbox" data-path="shapeFlip" /> Custom shapes can be turned over</label>
-        <label class="check" title="Parts nest exactly one profile-bit width apart, and an edge two parts share is cut once (about a quarter less outline cutting). The nest search also looks for layouts that line edges up."><input type="checkbox" data-path="commonLine" /> Shared cut lines (parts one bit apart)</label>
+        <label class="check" title="Parts nest exactly one profile-bit width apart (plus the bit's profile finish allowance on each side, if it has one), and an edge two parts share is roughed once (about a quarter less outline cutting). The nest search also looks for layouts that line edges up."><input type="checkbox" data-path="commonLine" /> Shared cut lines (parts one bit + finish allowance apart)</label>
       </section>
 
       <section class="card" id="remnantsCard">
