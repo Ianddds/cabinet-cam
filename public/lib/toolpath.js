@@ -645,6 +645,7 @@ function spiralPlan(allowed, tool, plunges, climb, style = 'spiral', fromTip = 0
 // air outside the part, and runs at most ext past an open edge, straight on.
 // openExtra: areas inside the part the bit may also run into at this depth
 // (already cleared at least this deep, or a deeper pocket cut later)
+const FREE_CLOSE = 0.002;
 function centreRegion(floorIn, g, r, ext, openExtra = [], avoid = []) {
   const partRegion = difference([g.outline], g.holes);
   // a modelled floor can run past the part's edge: only the part counts
@@ -656,7 +657,11 @@ function centreRegion(floorIn, g, r, ext, openExtra = [], avoid = []) {
   const zone = [[fb.x0 - pad, fb.y0 - pad], [fb.x1 + pad, fb.y0 - pad], [fb.x1 + pad, fb.y1 + pad], [fb.x0 - pad, fb.y1 + pad]];
   const outside = difference([zone], partRegion);
   // (clipper's own output: outers and holes already wound opposite ways)
-  const free = union([...floor, ...outside, ...openExtra], [], 'nonzero');
+  // (closed by a hair: a floor that ends on the part's edge can come out a few
+  // millionths short of the outside, leaving a hairline gap that would stop the
+  // run-out at the edge; growing then shrinking by the same amount closes it and
+  // moves no edge)
+  const free = offset(offset(union([...floor, ...outside, ...openExtra], [], 'nonzero'), FREE_CLOSE, 'miter'), -FREE_CLOSE, 'miter');
   // (half a thou short of the radius: a groove exactly the bit's width keeps a
   // centre line to cut along instead of vanishing; no wall moves measurably)
   const eroded = offset(free, -(r - BIT_FIT), 'round');
@@ -1297,7 +1302,12 @@ const nearestVertex = (loops, pos) => Math.min(...loops.map((l) => nearestOnLoop
 // Order items to keep travel short. entry(item, pos) = travel to start the item
 // from pos; exit(item, pos) = where the tool is left after it (entered from pos).
 // Greedy nearest-neighbour, then 2-opt (reverse a run) and or-opt (move one item)
-// judged on the real travel, entries and exits included, within a time budget.
+// judged on the real travel, entries and exits included, within a budget.
+// The budget is work (travel evaluations), not clock time, so the same sheet
+// always gets the same order on any computer; it is far more than the sheets
+// seen need (they all settle well inside it). The clock limit (20x) is only a
+// safety net for a pathological sheet.
+const ORDER_EVALS_PER_MS = 2000;
 function orderShortest(items, pos, entry, exit, budgetMs = 150) {
   if (items.length < 2) return items.slice();
   const left = items.slice();
@@ -1311,20 +1321,23 @@ function orderShortest(items, pos, entry, exit, budgetMs = 150) {
     cur = exit(it, cur);
   }
   if (seq.length < 3) return seq;
-  const cost = (q) => { let d = 0, c = pos; for (const it of q) { d += entry(it, c); c = exit(it, c); } return d; };
+  let nEval = 0;
+  const cost = (q) => { nEval += q.length; let d = 0, c = pos; for (const it of q) { d += entry(it, c); c = exit(it, c); } return d; };
   let bestCost = cost(seq);
   const t0 = Date.now();
+  const maxEval = budgetMs * ORDER_EVALS_PER_MS;
+  const more = () => nEval < maxEval && Date.now() - t0 < budgetMs * 20;
   let improved = true;
-  while (improved && Date.now() - t0 < budgetMs) {
+  while (improved && more()) {
     improved = false;
-    for (let i = 0; i < seq.length - 1 && Date.now() - t0 < budgetMs; i++) {
+    for (let i = 0; i < seq.length - 1 && more(); i++) {
       for (let j = i + 1; j < seq.length; j++) {
         const cand = seq.slice(0, i).concat(seq.slice(i, j + 1).reverse(), seq.slice(j + 1));
         const cc = cost(cand);
         if (cc < bestCost - 1e-6) { seq = cand; bestCost = cc; improved = true; }
       }
     }
-    for (let i = 0; i < seq.length && Date.now() - t0 < budgetMs; i++) {
+    for (let i = 0; i < seq.length && more(); i++) {
       for (let j = 0; j < seq.length; j++) {
         if (j === i) continue;
         const cand = seq.slice();
