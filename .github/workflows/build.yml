@@ -25,8 +25,13 @@ jobs:
           node-version: 22
           cache: npm
 
+      # (a leading "v" typed in the box is dropped: the tag is always v<version>)
       - name: Set the version
-        run: npm version "${{ inputs.version }}" --no-git-tag-version --allow-same-version
+        shell: bash
+        run: |
+          v="${{ inputs.version }}"; v="${v#[vV]}"; v="${v// /}"
+          npm version "$v" --no-git-tag-version --allow-same-version
+          echo "VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
 
       - name: Install
         run: npm ci
@@ -34,24 +39,26 @@ jobs:
       - name: Test
         run: npm test
 
-      # Make the release (and its tag) first. electron-builder 26 uploads the
-      # installer and its blockmap at the same time and each tried to create the
-      # release, so the second one failed with "Published releases must have a
-      # valid tag". With the release already there they both just upload to it.
-      - name: Create the release
+      # electron-builder only builds (its own publishing uploads the installer and
+      # its blockmap at the same time, and each tried to create the release - the
+      # second failed with "tag_name already_exists"). The build still writes
+      # latest.yml (the update info) because package.json -> build.publish is set.
+      - name: Build the installer
+        run: npx electron-builder --win --publish never
+
+      # One release per version (made here, or reused when re-running a version),
+      # then the installer, its blockmap and latest.yml uploaded in one go;
+      # --clobber replaces files a failed run left behind.
+      - name: Publish the release
         shell: bash
         run: |
-          if gh release view "v${{ inputs.version }}" >/dev/null 2>&1; then
-            echo "Release v${{ inputs.version }} already exists - uploading to it"
+          ls dist
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists - uploading to it"
           else
-            gh release create "v${{ inputs.version }}" --target "${{ github.sha }}" --title "${{ inputs.version }}" --notes "Cabinet CAM ${{ inputs.version }}"
+            gh release create "v$VERSION" --target "${{ github.sha }}" --title "$VERSION" --notes "Cabinet CAM $VERSION"
           fi
+          gh release upload "v$VERSION" dist/*.exe dist/*.exe.blockmap dist/latest.yml --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-
-      # where to publish (this repository's Releases) is in package.json -> build.publish
-      - name: Build and publish the installer
-        run: npx electron-builder --win --publish always
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
