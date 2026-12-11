@@ -352,8 +352,8 @@ export function legsFromWalls(core, walls) {
     if (!mine.length) continue;
     const mb = bbox(mine.flat());
     const a0 = alongX ? mb.x0 : mb.y0, a1 = alongX ? mb.x1 : mb.y1;
-    legs.push(alongX ? { x0: a0, y0: c0, x1: a1, y1: c1, alongX, len: a1 - a0 }
-                     : { x0: c0, y0: a0, x1: c1, y1: a1, alongX, len: a1 - a0 });
+    legs.push(alongX ? { x0: a0, y0: c0, x1: a1, y1: c1, alongX, len: a1 - a0, wlo: lo, whi: hi }
+                     : { x0: c0, y0: a0, x1: c1, y1: a1, alongX, len: a1 - a0, wlo: lo, whi: hi });
   }
   if (!legs.length) return null;
   legs.sort((p, q) => q.len - p.len);
@@ -361,6 +361,28 @@ export function legsFromWalls(core, walls) {
   // every bit of floor must belong to some leg, or the records are incomplete
   const left = difference(core, union(legs.map(box), [], 'nonzero')).filter((l) => area([l]) > 1e-3);
   if (left.length) return null;
+  // A leg that ends inside another leg running straight across it (a drawer's
+  // bottom groove ending in its end rabbet, a back groove ending in the bottom
+  // rabbet): the floor carries on past its walls only because the other leg is
+  // cut there. It stops at the end of its own walls (stopLo / stopHi): the leg
+  // across cuts that square, and this one's rows don't run on through it and out
+  // of the part.
+  for (const lg of legs) {
+    for (const hiEnd of [false, true]) {
+      const w = hiEnd ? lg.whi : lg.wlo;
+      const end = lg.alongX ? (hiEnd ? lg.x1 : lg.x0) : (hiEnd ? lg.y1 : lg.y0);
+      if (Math.abs(end - w) < eps || (hiEnd ? end < w : end > w)) continue;
+      const sb = lg.alongX ? { x0: Math.min(w, end), x1: Math.max(w, end), y0: lg.y0, y1: lg.y1 }
+                           : { x0: lg.x0, x1: lg.x1, y0: Math.min(w, end), y1: Math.max(w, end) };
+      const across = legs.find((o) => o !== lg && o.alongX !== lg.alongX &&
+        o.x0 <= sb.x0 + eps && o.x1 >= sb.x1 - eps && o.y0 <= sb.y0 + eps && o.y1 >= sb.y1 - eps &&
+        (o.alongX ? o.x0 < sb.x0 - eps && o.x1 > sb.x1 + eps : o.y0 < sb.y0 - eps && o.y1 > sb.y1 + eps));
+      if (!across) continue;
+      if (lg.alongX) { if (hiEnd) lg.x1 = w; else lg.x0 = w; } else if (hiEnd) lg.y1 = w; else lg.y0 = w;
+      if (hiEnd) lg.stopHi = true; else lg.stopLo = true;
+      lg.len = lg.alongX ? lg.x1 - lg.x0 : lg.y1 - lg.y0;
+    }
+  }
   // each square where two legs cross belongs to one of them: the leg that runs
   // on through it on both sides when the other ends there, else the longer one
   const thru = (lg, J) => (lg.alongX ? lg.x0 < J.x0 - eps && lg.x1 > J.x1 + eps : lg.y0 < J.y0 - eps && lg.y1 > J.y1 + eps);
@@ -911,7 +933,7 @@ function planGroup(pockets, g, tool, warnings, label, opts) {
       const onSide = (e) => legs.some((lg) => (lg.alongX
         ? Math.abs(e.a[1] - e.b[1]) < 1e-4 && (Math.abs(e.a[1] - lg.y0) < 1e-3 || Math.abs(e.a[1] - lg.y1) < 1e-3)
         : Math.abs(e.a[0] - e.b[0]) < 1e-4 && (Math.abs(e.a[0] - lg.x0) < 1e-3 || Math.abs(e.a[0] - lg.x1) < 1e-3)));
-      const runsOut = (lg, hi) => isOpen(lg.alongX ? [hi ? lg.x1 + 0.02 : lg.x0 - 0.02, (lg.y0 + lg.y1) / 2] : [(lg.x0 + lg.x1) / 2, hi ? lg.y1 + 0.02 : lg.y0 - 0.02]);
+      const runsOut = (lg, hi) => (hi ? lg.stopHi : lg.stopLo) || isOpen(lg.alongX ? [hi ? lg.x1 + 0.02 : lg.x0 - 0.02, (lg.y0 + lg.y1) / 2] : [(lg.x0 + lg.x1) / 2, hi ? lg.y1 + 0.02 : lg.y0 - 0.02]);
       if (rowWalls) rowWalls = edges.filter((e) => e.finished && dist(e.a, e.b) > 1e-3).every(onSide) && legs.every((lg) => runsOut(lg, false) && runsOut(lg, true));
     }
     const trimBy = rowWalls ? chains.filter((c) => c.closed) : chains;
@@ -935,12 +957,19 @@ function planGroup(pockets, g, tool, warnings, label, opts) {
     const rowsAllowed = allow > 0 && material.length ? difference(allowed, offset(material, r + allow - 1e-4, 'round')).filter((l) => area([l]) > 1e-6) : allowed;
     if (legs) {
       const rect = (lg, e) => [[lg.x0 - e, lg.y0 - e], [lg.x1 + e, lg.y0 - e], [lg.x1 + e, lg.y1 + e], [lg.x0 - e, lg.y1 + e]];
+      // the leg grown by e, except at an end stopped inside the leg across it (no run-on there)
+      const legRect = (lg, e) => {
+        const s = 1e-3;
+        const ax0 = lg.alongX && lg.stopLo ? s : e, ax1 = lg.alongX && lg.stopHi ? s : e;
+        const ay0 = !lg.alongX && lg.stopLo ? s : e, ay1 = !lg.alongX && lg.stopHi ? s : e;
+        return [[lg.x0 - ax0, lg.y0 - ay0], [lg.x1 + ax1, lg.y0 - ay0], [lg.x1 + ax1, lg.y1 + ay1], [lg.x0 - ax0, lg.y1 + ay1]];
+      };
       for (const [legI, leg] of legs.entries()) {
         // the leg's area, run on past its open edges, but not into another leg
         // (a junction square lies in both legs: it stays in both here, and
         // leg.clip gives it to the longer one)
         const others = legs.filter((o) => o !== leg).map((o) => rect(o, 0));
-        let region = intersect(rowsAllowed, [rect(leg, ext + 1e-3)]).filter((l) => area([l]) > 1e-5);
+        let region = intersect(rowsAllowed, [legRect(leg, ext + 1e-3)]).filter((l) => area([l]) > 1e-5);
         if (others.length) region = difference(region, difference(union(others, [], 'nonzero'), [rect(leg, 1e-3)]));
         const legClip = rowWalls ? leg.clipRun || leg.clip : leg.clip;
         const mine = legClip ? difference(region, legClip) : region;
@@ -970,7 +999,7 @@ function planGroup(pockets, g, tool, warnings, label, opts) {
           // trimmed below wherever a wall pass runs, so it's only kept where the
           // wall pass doesn't reach (beside a toe-kick notch, say)
           if (allow > 0 && ub) {
-            let full = intersect(allowed, [rect(leg, ext + 1e-3)]).filter((l) => area([l]) > 1e-5);
+            let full = intersect(allowed, [legRect(leg, ext + 1e-3)]).filter((l) => area([l]) > 1e-5);
             if (others.length) full = difference(full, difference(union(others, [], 'nonzero'), [rect(leg, 1e-3)]));
             if (leg.clip) full = difference(full, leg.clip);
             full = full.filter((l) => area([l]) > 1e-5);
@@ -2481,6 +2510,19 @@ function sheetPlan(sheet, cfg, joinSkip) {
         const short = Ln <= maxLink;
         if (!short && Ln > maxCleared) return false;
         const n = Math.max(4, Math.ceil(Ln / 0.02));
+        // a link that would cut across a dado or rabbet (more than the bit's
+        // width across its leg, through floor not cut yet) lifts instead: the
+        // leg is cut along its length, never across it
+        if (L.legRects && Ln > 2.1 * rD) {
+          const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+          const k = L.legRects.findIndex((g) => m[0] >= g.x0 - 0.05 && m[0] <= g.x1 + 0.05 && m[1] >= g.y0 - 0.05 && m[1] <= g.y1 + 0.05);
+          if (k >= 0 && Math.abs(L.legsAlong[k] ? b[1] - a[1] : b[0] - a[0]) > 0.005) {
+            for (let j = 0; j <= n; j++) {
+              const p = [a[0] + ((b[0] - a[0]) * j) / n, a[1] + ((b[1] - a[1]) * j) / n];
+              if (!clearedIn(cutSegs, p) && dist(p, a) > rD && dist(p, b) > rD) return false;
+            }
+          }
+        }
         for (let k = 0; k <= n; k++) {
           const p = [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n];
           if (!okAt(p)) return false;

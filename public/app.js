@@ -639,7 +639,9 @@ function renderSettings() {
   }
   $('#sbpOpts').hidden = job.settings.post !== 'sbp';
   renderPostInfo();
-  $('#screwF').hidden = !job.settings.screws?.on;
+  // the screw settings (head, clearance, depth, own file) also apply to hand-placed
+  // screws, so they show when any sheet has some even with automatic screws off
+  showScrewSettings();
   $('#spacingF').hidden = !!job.settings.commonLine;
   $('#lblHostF').hidden = job.settings.labels?.mode !== 'network';
   $('#lblShareF').hidden = job.settings.labels?.mode !== 'share';
@@ -1166,6 +1168,13 @@ function applyManualScrews(sheet, list) {
   }
 }
 
+const hasManualScrews = () => Object.values(job.manualScrews || {}).some((m) => Object.values(m || {}).some((l) => l?.length));
+function showScrewSettings() {
+  const auto = !!job.settings.screws?.on;
+  $('#screwF').hidden = !auto && !hasManualScrews();
+  $('#screwDadosF').hidden = !auto;   // extra screws by dados: automatic screws only
+}
+
 // new screw list for one sheet (null = back to automatic): its toolpaths wait for Toolpath
 function setSheetScrews(item, list) {
   job.manualScrews = job.manualScrews || {};
@@ -1203,6 +1212,7 @@ function setSheetScrews(item, list) {
     if (addedTabs) { setSheetTabs(item, tabs); return; }   // (setSheetTabs marks the sheet edited)
   }
   markEdited(item);
+  showScrewSettings();
 }
 
 // A sheet's files: with separate screw holes, the screw file first (run it,
@@ -1401,7 +1411,7 @@ function renderSheet(item) {
   if (sim) svg += `<image href="${sim.url}" x="0" y="${H - sim.H}" width="${sim.W}" height="${sim.H}" preserveAspectRatio="none" style="image-rendering:pixelated"/>`;
   item.sheet.placements.forEach((pl, idx) => {
     const g = placedGeometry(pl);
-    svg += `<g class="pl${pl.moved ? ' moved' : ''}" data-i="${idx}">`;
+    svg += `<g class="pl${pl.moved ? ' moved' : ''}${moveSelected(item, pl) ? ' selected' : ''}" data-i="${idx}">`;
     svg += `<polygon class="part${sim ? ' simmed' : ''}" points="${pts(flip(g.outline))}"><title>${esc(pl.label || pl.part.name)} ${f3(pl.part.width)} × ${f3(pl.part.height)}${pl.moved ? ' · moved by hand' : ''}${moveEdit ? ' · drag to move, right-click to put back' : ''}</title></polygon>`;
     if (!sim) for (const h of g.holes) svg += `<polygon class="hole" points="${pts(flip(h))}"/>`;
     if (!sim) for (const q of g.pockets) {
@@ -1506,7 +1516,7 @@ function renderSheet(item) {
       <label class="check inline small" title="Carve the toolpath into the sheet and check it against the model: every floor cut to depth, nothing deeper than the model, outlines cut through (with tabs). Yellow = left uncut, red = too deep, pink = not cut through."><input type="checkbox" id="showSim" ${showSim ? 'checked' : ''}> Check cut</label>
       <span class="legend"><span><i style="background:var(--path)"></i>cut</span><span><i style="background:var(--rapid)"></i>rapid</span><span><i style="background:var(--pocket)"></i>dado</span><span><i style="background:var(--drill)"></i>drill</span>${usesTabs(item.cfg) ? '<span><i style="background:var(--tab)"></i>tab</span>' : ''}</span>
     </div>
-    ${moveEdit ? `<p class="small screw-help">Moving parts: drag a part where you want it. A custom shape has a round handle above it: drag the handle to turn the part (in the custom-shape steps, or a half turn when its grain is set; hold Shift for single degrees). If it would come too close to another part's cut, a hold-down screw or the edge of the stock, it goes to the nearest spot where it fits (dashed outline while dragging). Right-click a part to copy, delete or put it back; right-click a spot to paste. ${sh.partsMoved || 0} moved${sh.partsAdded ? `, ${sh.partsAdded} pasted` : ''}${sh.partsRemoved ? `, ${sh.partsRemoved} deleted` : ''} on this sheet. <button id="moveReset" ${sh.partsMoved ? '' : 'disabled'}>Put all back</button>${moveMsg ? `<br><span class="${moveMsg.startsWith('!') ? 'move-err' : 'move-note'}">${esc(moveMsg.replace(/^!/, ''))}</span>` : ''}${job.pendingQty && Object.keys(job.pendingQty).length ? '<br><strong>Parts added or deleted: Nest &amp; toolpath nests again with the new counts.</strong> Until then deleted parts leave their spot empty and pasted ones stay where you put them.' : ''}</p>` : ''}
+    ${moveEdit ? `<p class="small screw-help">Moving parts: drag a part where you want it. Ctrl+click parts to pick several, then drag any of them to move them together (click an empty spot to let go of them). A custom shape has a round handle above it: drag the handle to turn the part (in the custom-shape steps, or a half turn when its grain is set; hold Shift for single degrees). If it would come too close to another part's cut, a hold-down screw or the edge of the stock, it goes to the nearest spot where it fits (dashed outline while dragging). Right-click a part to copy, delete or put it back; right-click a spot to paste. ${sh.partsMoved || 0} moved${sh.partsAdded ? `, ${sh.partsAdded} pasted` : ''}${sh.partsRemoved ? `, ${sh.partsRemoved} deleted` : ''} on this sheet. <button id="moveReset" ${sh.partsMoved ? '' : 'disabled'}>Put all back</button>${moveMsg ? `<br><span class="${moveMsg.startsWith('!') ? 'move-err' : 'move-note'}">${esc(moveMsg.replace(/^!/, ''))}</span>` : ''}${job.pendingQty && Object.keys(job.pendingQty).length ? '<br><strong>Parts added or deleted: Nest &amp; toolpath nests again with the new counts.</strong> Until then deleted parts leave their spot empty and pasted ones stay where you put them.' : ''}</p>` : ''}
     ${tabEdit ? `<p class="small screw-help">Placing tabs: click near a part's edge to add a tab there (it goes on the bit's path, along that edge, clear of the corners; on a line two parts share it holds both), drag one to move it, right-click to remove it. ${tabsView(item)?.tabs?.length || 0} on this sheet${sh.tabsManual ? ' (placed by hand: parts without one get none)' : ''}. <button id="tabAuto" ${sh.tabsManual ? '' : 'disabled'}>Back to automatic</button> <button id="tabClear" ${tabsView(item)?.tabs?.length ? '' : 'disabled'}>Remove all</button>${tabMsg ? `<br><span class="${tabMsg.startsWith('!') ? 'move-err' : 'move-note'}">${esc(tabMsg.replace(/^!/, ''))}</span>` : ''}</p>` : ''}
     ${screwEdit ? `<p class="small screw-help">Placing screws: click an empty spot to add one, drag to move, right-click to remove. A screw dropped too close to a cut goes to the nearest spot clear of it. Red = a cut or part is too close. ${sh.screws?.length || 0} on this sheet${sh.screwsManual ? ' (placed by hand)' : ''}. <button id="screwAuto" ${sh.screwsManual ? '' : 'disabled'}>Back to automatic</button> <button id="screwClear" ${sh.screws?.length ? '' : 'disabled'}>Remove all</button>${screwMsg ? `<br><span class="${screwMsg.startsWith('!') ? 'move-err' : 'move-note'}">${esc(screwMsg.replace(/^!/, ''))}</span>` : ''}</p>` : ''}
     ${svg}
@@ -1672,6 +1682,11 @@ function refreshSheet(item) {
 // list shows the new count (job.pendingQty: per part id { delta, add, remove }).
 let partClip = null;   // { pl, group } copied in Move parts
 let moveMsg = '';      // the last copy / paste / delete note, shown under the sheet
+// Move parts: parts picked with Ctrl+click (their move keys), on the sheet they were
+// picked on; dragging one of them drags them all
+let moveSel = { sheet: '', keys: new Set() };
+const moveSelKey = (item) => `${item.group.key}|${activeSheet}`;
+const moveSelected = (item, pl) => moveEdit && moveSel.sheet === moveSelKey(item) && moveSel.keys.has(moveKey(pl));
 let screwMsg = '';     // where a screw went, when it snapped
 let tabMsg = '';       // the last tab note
 const pendingOf = (p) => job.pendingQty?.[partKey(p)]?.delta || 0;
@@ -1854,15 +1869,52 @@ function wireMoveEdit(item, svgEl, fy) {
     if (partClip) items.push([`Paste ${partClip.pl.label || partClip.pl.part.name}`, () => pastePlaced(item, spot)]);
     if (items.length) showMenu(e.clientX, e.clientY, items);
   });
+  // the picked group: only on this sheet, only parts still on it
+  const selKey = moveSelKey(item);
+  if (moveSel.sheet !== selKey) moveSel = { sheet: selKey, keys: new Set() };
+  const onSheet = new Set(sh.placements.map(moveKey));
+  for (const k of [...moveSel.keys]) if (!onSheet.has(k)) moveSel.keys.delete(k);
+  const markSel = () => svgEl.querySelectorAll('g.pl').forEach((el) => el.classList.toggle('selected', moveSel.keys.has(moveKey(sh.placements[+el.dataset.i]))));
   svgEl.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     const hd = e.target.closest('g.rot-handle');
     const g = hd ? svgEl.querySelector(`g.pl[data-i="${hd.dataset.i}"]`) : e.target.closest('g.pl');
-    if (!g) return;
+    if (!g) {
+      // an empty spot: let go of the picked parts
+      if (!e.ctrlKey && !e.metaKey && moveSel.keys.size) { moveSel.keys.clear(); markSel(); }
+      return;
+    }
     e.preventDefault();
     const i = +g.dataset.i;
     const pl = sh.placements[i];
     const screws = screwsShown(item.cfg, sh) ? sh.screws || [] : [];
+    // Ctrl+click: pick / unpick a part (no move)
+    if (!hd && (e.ctrlKey || e.metaKey)) {
+      const k = moveKey(pl);
+      if (moveSel.keys.has(k)) moveSel.keys.delete(k); else moveSel.keys.add(k);
+      markSel();
+      return;
+    }
+    // dragging one of several picked parts: the whole group goes
+    if (!hd && moveSel.keys.has(moveKey(pl)) && moveSel.keys.size > 1) {
+      const idx = sh.placements.map((q, k) => (moveSel.keys.has(moveKey(q)) ? k : -1)).filter((k) => k >= 0);
+      const gs = idx.map((k) => svgEl.querySelector(`g.pl[data-i="${k}"]`)).filter(Boolean);
+      const room = moveRoom(sh, idx, { gap: (q, mp) => partGap(item.cfg, mp, q), screws, screwClear: screwR(item.cfg.screws || {}) + item.cfg.tool.dia });
+      const ghosts = gs.map((el) => {
+        const gh = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+        gh.setAttribute('class', 'ghost');
+        gh.setAttribute('points', el.querySelector('polygon.part').getAttribute('points'));
+        gh.style.display = 'none';
+        svgEl.appendChild(gh);
+        return gh;
+      });
+      for (const el of gs) el.parentNode.appendChild(el);   // on top while they move
+      drag = { group: idx.map((k) => sh.placements[k]), gs, ghosts, room, start: at(e), fit: null };
+      svgEl.setPointerCapture(e.pointerId);
+      return;
+    }
+    // a plain click on an unpicked part: back to moving just that one
+    if (moveSel.keys.size && !moveSel.keys.has(moveKey(pl))) { moveSel.keys.clear(); markSel(); }
     if (hd && pl.xf) {
       // turning a custom shape: about the middle of its box, in the steps its grain allows
       const c = { x: (pl.box.x0 + pl.box.x1) / 2, y: (pl.box.y0 + pl.box.y1) / 2 };
@@ -1894,6 +1946,16 @@ function wireMoveEdit(item, svgEl, fy) {
       return;
     }
     const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+    if (drag.group) {
+      const f = drag.room.fit(dx, dy);
+      drag.fit = f;
+      for (const el of drag.gs) { el.setAttribute('transform', `translate(${dx} ${-dy})`); el.classList.toggle('bad', !f.ok || f.snapped); }
+      for (const gh of drag.ghosts) {
+        gh.style.display = f.ok && f.snapped ? '' : 'none';
+        if (f.ok && f.snapped) gh.setAttribute('transform', `translate(${f.dx} ${-f.dy})`);
+      }
+      return;
+    }
     drag.g.setAttribute('transform', `translate(${dx} ${-dy})`);
     const f = drag.room.fit(dx, dy);
     drag.fit = f;
@@ -1908,6 +1970,17 @@ function wireMoveEdit(item, svgEl, fy) {
     const d = drag;
     drag = null;
     if (d.turn) { endTurn(d); return; }
+    if (d.group) {
+      for (const gh of d.ghosts) gh.remove();
+      const f = d.fit;
+      if (!f || !f.ok) { moveMsg = f ? '!No room for those parts together near there.' : ''; renderResults(); return; }
+      if (Math.hypot(f.dx, f.dy) < 0.005) { renderResults(); return; }
+      const m = current();
+      for (const q of d.group) m[moveKey(q)] = { x: +(q.x + f.dx).toFixed(4), y: +(q.y + f.dy).toFixed(4), ...(q.turned ? { a: +q.xf.a.toFixed(3) } : {}) };
+      moveMsg = `Moved ${d.group.length} parts together${f.snapped ? ', to the nearest spot where they all fit' : ''}.`;
+      setSheetMoves(item, m);
+      return;
+    }
     d.ghost.remove();
     const f = d.fit;
     if (!f || !f.ok || Math.hypot(f.dx, f.dy) < 0.005) { renderResults(); return; }

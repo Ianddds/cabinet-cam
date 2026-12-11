@@ -46,18 +46,21 @@ export function usableRects(sheet) {
 }
 
 /**
- * Where part `index` on `sheet` may be moved to. o: { gap (part to part; a
- * number, or a function of the other placement),
+ * Where part `index` on `sheet` may be moved to - or a group of parts moved
+ * together (`index` an array of indices: they keep their places relative to each
+ * other, and only the parts not in the group are in the way). o: { gap (part to
+ * part; a number, or a function of (the other placement, the moving one)),
  * screwClear (screw centre to a part's edge), screws (list) }.
  * Returns fit(dx, dy) -> { dx, dy, snapped, ok } for a wanted move.
  * Worked out once per drag; each fit() call is quick.
  */
 export function moveRoom(sheet, index, o) {
   const L = C();
-  const pl = sheet.placements[index];
-  const M = placedGeometry(pl).outline;
-  const moving = toPath(M);
-  const bx = { x0: Math.min(...M.map((q) => q[0])), x1: Math.max(...M.map((q) => q[0])), y0: Math.min(...M.map((q) => q[1])), y1: Math.max(...M.map((q) => q[1])) };
+  const group = Array.isArray(index) ? index : [index];
+  const inGroup = new Set(group);
+  const movers = group.map((i) => { const pl = sheet.placements[i]; const M = placedGeometry(pl).outline; return { pl, M, path: toPath(M) }; });
+  const all = movers.flatMap((m) => m.M);
+  const bx = { x0: Math.min(...all.map((q) => q[0])), x1: Math.max(...all.map((q) => q[0])), y0: Math.min(...all.map((q) => q[1])), y1: Math.max(...all.map((q) => q[1])) };
   // where its corner can be: the usable rectangles shrunk by the part, as moves
   const areas = usableRects(sheet).map((r) => ({ x0: r.x0 - bx.x0, x1: r.x1 - bx.x1, y0: r.y0 - bx.y0, y1: r.y1 - bx.y1 })).filter((r) => r.x1 >= r.x0 - 1e-9 && r.y1 >= r.y0 - 1e-9);
   const e = 1 / SCALE;
@@ -65,11 +68,14 @@ export function moveRoom(sheet, index, o) {
   // the moves that would bring it too close to something
   const blocked = [];
   sheet.placements.forEach((q, j) => {
-    if (j === index) return;
-    const gap = typeof o.gap === 'function' ? o.gap(q) : o.gap;
-    for (const ob of growPaths([toPath(placedGeometry(q).outline)], gap - 0.0005)) blocked.push(...sweepAround(ob, moving));
+    if (inGroup.has(j)) return;
+    const qp = toPath(placedGeometry(q).outline);
+    for (const m of movers) {
+      const gap = typeof o.gap === 'function' ? o.gap(q, m.pl) : o.gap;
+      for (const ob of growPaths([qp], gap - 0.0005)) blocked.push(...sweepAround(ob, m.path));
+    }
   });
-  for (const s of o.screws || []) blocked.push(...sweepAround(toPath(circle(s.x, s.y, o.screwClear)), moving));
+  for (const s of o.screws || []) for (const m of movers) blocked.push(...sweepAround(toPath(circle(s.x, s.y, o.screwClear)), m.path));
   const free = blocked.length ? clipPaths(L.ClipType.ctDifference, areaPaths, blocked) : areaPaths;
   const signs = blocked.map((b) => (L.Clipper.Orientation(b) ? 1 : -1));
   const isBlocked = (q) => {

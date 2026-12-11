@@ -222,6 +222,7 @@ td select.overridden { border-color: var(--accent); color: var(--accent); }
 .sheet-svg.move-edit text { pointer-events: none; user-select: none; }
 .sheet-svg g.pl.moved .part { stroke-dasharray: 0.6 0.3; }
 .sheet-svg g.pl.bad .part { fill: rgba(220, 40, 40, 0.35); }
+.sheet-svg g.pl.selected .part { stroke: var(--accent); stroke-width: 0.3; fill: color-mix(in srgb, var(--accent) 22%, transparent); }
 .sheet-svg .ghost { fill: rgba(30, 160, 90, 0.18); stroke: #1a9c5a; stroke-width: 0.12; stroke-dasharray: 0.5 0.3; pointer-events: none; }
 
 /* parts table: material groups fold up */
