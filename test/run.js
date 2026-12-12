@@ -1017,9 +1017,11 @@ for (const g of groupParts(parts)) {
         if (sh.screws.length) {
           const sep = sheetToolpaths(sh, { ...cfgS, screws: { ...s.screws, separate: true } });
           check(!sep.moves.some((m) => m.op === 'screw' || m.pause), 'separate screw file: none of it in the sheet file, no stop');
-          // (the order can shift a little: the bit no longer starts from the park position)
+          // (the order can shift a little: the bit no longer starts from the park position.
+          // Compared with dados not joined across parts: whether a join is kept is
+          // decided by the sheet's time, which the start position can tip either way)
           const cutLen = (mv) => { let L = 0, p = null; for (const m of mv) { if (m.x == null) continue; if (p && m.g === 1 && m.op !== 'screw' && Math.min(p.z, m.z) < 0) L += Math.hypot(m.x - p.x, m.y - p.y); p = m; } return L; };
-          const la = cutLen(tp.moves), lb = cutLen(sep.moves);
+          const la = cutLen(sheetToolpaths(sh, { ...cfgS, joinDados: false }).moves), lb = cutLen(sheetToolpaths(sh, { ...cfgS, joinDados: false, screws: { ...s.screws, separate: true } }).moves);
           check(Math.abs(la - lb) <= 0.01 * la, `separate screw file: the sheet cuts the same (${la.toFixed(1)} vs ${lb.toFixed(1)} in)`);
           const sm = sep.screwMoves || [];
           const firstTool = tp.moves.find((m) => m.toolchange)?.tool;
