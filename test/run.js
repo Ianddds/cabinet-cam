@@ -1017,12 +1017,36 @@ for (const g of groupParts(parts)) {
         if (sh.screws.length) {
           const sep = sheetToolpaths(sh, { ...cfgS, screws: { ...s.screws, separate: true } });
           check(!sep.moves.some((m) => m.op === 'screw' || m.pause), 'separate screw file: none of it in the sheet file, no stop');
-          // (the order can shift a little: the bit no longer starts from the park position.
-          // Compared with dados not joined across parts: whether a join is kept is
-          // decided by the sheet's time, which the start position can tip either way)
-          const cutLen = (mv) => { let L = 0, p = null; for (const m of mv) { if (m.x == null) continue; if (p && m.g === 1 && m.op !== 'screw' && Math.min(p.z, m.z) < 0) L += Math.hypot(m.x - p.x, m.y - p.y); p = m; } return L; };
-          const la = cutLen(sheetToolpaths(sh, { ...cfgS, joinDados: false }).moves), lb = cutLen(sheetToolpaths(sh, { ...cfgS, joinDados: false, screws: { ...s.screws, separate: true } }).moves);
-          check(Math.abs(la - lb) <= 0.01 * la, `separate screw file: the sheet cuts the same (${la.toFixed(1)} vs ${lb.toFixed(1)} in)`);
+          // What's cut is compared, not the path: the order can shift (the bit no
+          // longer starts from the park position), and with it which links stay down
+          // over floor already cut and which part cuts a shared line. Each 0.05" cell
+          // of the sheet keeps the deepest the bit reached there; the two files must
+          // leave the sheet the same. (Dados not joined across parts: whether a join
+          // is kept is decided by the sheet's time, which the start can tip.)
+          const cutMap = (mv) => {
+            const c = 0.05, W = Math.ceil(sh.w / c) + 20, H = Math.ceil(sh.h / c) + 20, zs = new Float32Array(W * H);
+            let p = null, rr = 0;
+            for (const m of mv) {
+              if (m.toolchange) { rr = m.tool.dia / 2; continue; }
+              if (m.x == null) continue;
+              if (p && m.g === 1 && m.op !== 'screw' && Math.min(p.z, m.z) < 0) {
+                const r = (rr || cfgS.tool.dia / 2) - 0.01, z = Math.min(p.z, m.z), dx = m.x - p.x, dy = m.y - p.y, L2 = dx * dx + dy * dy || 1e-12;
+                const i0 = Math.floor((Math.min(p.x, m.x) - r) / c) + 10, i1 = Math.ceil((Math.max(p.x, m.x) + r) / c) + 10;
+                const j0 = Math.floor((Math.min(p.y, m.y) - r) / c) + 10, j1 = Math.ceil((Math.max(p.y, m.y) + r) / c) + 10;
+                for (let j = Math.max(0, j0); j <= Math.min(H - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(W - 1, i1); i++) {
+                  const x = (i - 10 + 0.5) * c, y = (j - 10 + 0.5) * c;
+                  const t = Math.max(0, Math.min(1, ((x - p.x) * dx + (y - p.y) * dy) / L2));
+                  if (Math.hypot(x - p.x - t * dx, y - p.y - t * dy) <= r && z < zs[j * W + i]) zs[j * W + i] = z;
+                }
+              }
+              p = m;
+            }
+            return zs;
+          };
+          const ma = cutMap(sheetToolpaths(sh, { ...cfgS, joinDados: false }).moves), mb = cutMap(sheetToolpaths(sh, { ...cfgS, joinDados: false, screws: { ...s.screws, separate: true } }).moves);
+          let cutCells = 0, diffCells = 0;
+          for (let k = 0; k < ma.length; k++) { if (ma[k] < 0 || mb[k] < 0) cutCells++; if (Math.abs(ma[k] - mb[k]) > 0.01) diffCells++; }
+          check(diffCells <= 0.002 * cutCells, `separate screw file: the sheet cuts the same (${diffCells} of ${cutCells} cells differ)`);
           const sm = sep.screwMoves || [];
           const firstTool = tp.moves.find((m) => m.toolchange)?.tool;
           check(sm[0]?.toolchange && sm[0].tool === firstTool && sep.moves.find((m) => m.toolchange)?.tool === firstTool, 'separate screw file: drilled with the sheet\'s first bit');
