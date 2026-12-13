@@ -620,6 +620,8 @@ function mutate(order, rand) {
  * opts: { sheetW, sheetH, trim, spacing, respectGrain,
  *         remnants [{ id, w, h }], remnantTrim, remnantMin { side, area },
  *         searchMs (0 = quick: every sort x rule x mode once),
+ *         searchTries (tests: the search's clock counts packings, searchMs per
+ *           searchTries of them, instead of real time - the same nest on any machine),
  *         seed, onProgress({ ms, tries, sheets }) }
  * returns { sheets, unplaced, solution, stats }
  */
@@ -650,20 +652,26 @@ export function nestParts(parts, opts) {
   // 2. random search from the best: small changes to the order, sometimes a
   // different rule; keep a change if it's no worse (lets it walk along plateaus)
   const budget = opts.searchMs || 0;
+  // the search's clock: real time, or (searchTries) a count of packings, so a
+  // test gets the same nest however fast the machine is
+  let packs = 0;
+  const msPerPack = opts.searchTries ? budget / opts.searchTries : 0;
+  const clock = msPerPack ? () => t0 + packs * msPerPack : () => Date.now();
   // shared cut lines: the last 40% of the time searches for more shared edge
   // (same sheet count) instead of fewer sheets
   const mainBudget = ctx.commonLine ? budget * 0.6 : budget;
   if (budget > 0 && items.length > 1) {
     const rand = rng(opts.seed ?? 12345);
     let cur = { order: best.order, rule: best.rule, mode: best.mode, score: best.res.score };
-    let lastReport = Date.now(), lastGain = Date.now();
-    while (Date.now() - t0 < mainBudget) {
+    let lastReport = Date.now(), lastGain = clock();
+    while (clock() - t0 < mainBudget) {
+      packs++;
       const order = mutate(cur.order, rand);
       const rule = rand() < 0.15 ? rules[Math.floor(rand() * rules.length)] : cur.rule;
       const mode = rand() < 0.1 ? modes[Math.floor(rand() * modes.length)] : cur.mode;
       const res = pack(order, rule, mode, ctx);
       if (cmp(res.score, cur.score) <= 0) cur = { order, rule, mode, score: res.score };
-      if (note(order, rule, mode, res)) lastGain = Date.now();
+      if (note(order, rule, mode, res)) lastGain = clock();
       // restart from the best now and then so it doesn't wander off
       if (rand() < 0.01) cur = { order: best.order, rule: best.rule, mode: best.mode, score: best.res.score };
       if (opts.onProgress && Date.now() - lastReport > 250) {
@@ -671,13 +679,14 @@ export function nestParts(parts, opts) {
         opts.onProgress({ ms: lastReport - t0, tries, sheets: keep.res.bins.filter((b) => !b.rem).length });
       }
       // nothing better for a long while: stop early
-      if (Date.now() - lastGain > Math.max(1500, mainBudget * 0.5)) break;
+      if (clock() - lastGain > Math.max(1500, mainBudget * 0.5)) break;
     }
     if (ctx.commonLine) {
       // walk from the kept nest, accepting changes with no less shared edge
       let cur2 = { order: keep.order, rule: keep.rule, mode: keep.mode, share: keep.res.share };
-      const t1 = Date.now(), budget2 = Math.max(0, budget - (t1 - t0));
-      while (Date.now() - t1 < budget2) {
+      const t1 = clock(), budget2 = Math.max(0, budget - (t1 - t0));
+      while (clock() - t1 < budget2) {
+        packs++;
         const order = mutate(cur2.order, rand);
         const rule = rand() < 0.25 ? rules[Math.floor(rand() * rules.length)] : cur2.rule;
         const mode = rand() < 0.1 ? modes[Math.floor(rand() * modes.length)] : cur2.mode;

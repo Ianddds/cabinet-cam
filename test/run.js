@@ -14,7 +14,12 @@ import { inRegion, difference, offset, union, area, intersect } from '../public/
 import { SHAPE_ORDERS, placeShapes, isShapePart } from '../public/lib/shapes.js';
 import { normalizeAll } from '../lib/parts.js';
 import { decode } from '../lib/onshape.js';
-import { nestParts, placedGeometry, applySolution, nestKey, dadoScrewNeeds } from '../public/lib/nest.js';
+import { nestParts as nestPartsTimed, placedGeometry, applySolution, nestKey, dadoScrewNeeds } from '../public/lib/nest.js';
+// Every nest here searches by a count of packings, not by the clock (searchMs
+// worth at about 3.5 packings per ms): the same nests, so the same toolpaths and
+// the same results, on any machine and however busy it is.
+globalThis.CABCAM_NO_CLOCK = true;   // toolpath order: by work done, never cut short by the clock
+const nestParts = (parts, o) => nestPartsTimed(parts, o.searchMs && !o.searchTries ? { ...o, searchTries: Math.round(o.searchMs * 3.5) } : o);
 import { sheetTabs, minTabsFor, sheetToolpaths, fillHoleBites, placeTabs, legsOf, splitLobes, legsFromWalls, offcutCutLines, screwR, screwCheck } from '../public/lib/toolpath.js';
 import { postGcode, postShopBot, post as postAny, fitArcs } from '../public/lib/post.js';
 import { parsePP } from '../public/lib/vpp.js';
@@ -2352,6 +2357,36 @@ function distSeg(p, a, b) {
   }
   check(firstProfile && Math.abs(firstProfile.z + 0.35) < 1e-6 && tp.warnings.some((w) => /deeper than its stepdown/.test(w)),
     `min stepdown over the stepdown: first profile pass ${firstProfile?.z}, warned ${tp.warnings.some((w) => /deeper than its stepdown/.test(w))}`);
+}
+
+// a drawer side's bottom groove ends in the end rabbets (same depth, the rabbet
+// open at the end of the part and at its top edge, the groove opening off the
+// middle of the rabbet's one wall): the groove stops at the rabbet walls - none
+// of its rows runs on through the rabbet and out the end of the part
+{
+  // (the part, settings and tools of the B62 job of Dec 11: 5 mm bit, finish pass)
+  const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'drawer-side-groove.json'), 'utf8'));
+  const s0 = fx.settings;
+  const tl0 = resolveTools(s0, fx.tools, fx.tools);
+  for (const [dia, finish] of [[0.197, true], [0.197, false], [0.375, true], [0.375, false]]) {
+    const dt = { ...tl0.dadoTool, dia };
+    const sh = nestParts([fx.part], { ...s0.sheet, respectGrain: true }).sheets[0];
+    const G = placedGeometry(sh.placements[0]);
+    const tp = sheetToolpaths(sh, { ...s0, ...tl0, tool: dt, dadoTool: dt, pocketFinish: finish, thickness: 0.49 });
+    // the rabbets' rows run out past the long edge (and the wall pass at a
+    // rabbet's stopped end runs out the end); no row may run out past the
+    // part's ends (the groove carried on through the rabbet)
+    const longX = G.box.x1 - G.box.x0 > G.box.y1 - G.box.y0;
+    const e0 = longX ? G.box.x0 : G.box.y0, e1 = longX ? G.box.x1 : G.box.y1;
+    let out = 0, cuts = 0;
+    for (const m of tp.moves) {
+      if (m.x == null || m.op !== 'pocket' || !(m.z < 0)) continue;
+      cuts++;
+      const a = longX ? m.x : m.y;
+      if (a < e0 - 0.01 || a > e1 + 0.01) out++;
+    }
+    check(cuts > 0 && out === 0, `drawer side groove (${dia}" bit${finish ? ', finish pass' : ''}) stops at the end rabbets: ${out} of ${cuts} rows' moves past the part's ends`);
+  }
 }
 
 console.log(`\npocket lifts after first entry: ${liftTotal} across ${pocketTotal} pockets`);

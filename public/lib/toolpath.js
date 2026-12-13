@@ -332,9 +332,16 @@ export function legsFromWalls(core, walls) {
     const lo = Math.min(...ws.map((w) => w.lo)), hi = Math.max(...ws.map((w) => w.hi));
     if (c1 - c0 < eps) {
       // one wall (rabbet): the floor is on one side of it; go across to the floor's edge
-      const mid = (lo + hi) / 2;
-      const probe = (d) => inRegion(alongX ? [mid, c0 + d] : [c0 + d, mid], core);
-      const dir = probe(0.01) ? 1 : probe(-0.01) ? -1 : 0;
+      // which side the floor is on: probed beside each piece of the wall, where
+      // the other side is material (the middle of the run can be where a groove
+      // opens off the rabbet, floor both sides)
+      let dir = 0;
+      for (const w of ws.slice().sort((p, q) => (q.hi - q.lo) - (p.hi - p.lo))) {
+        const mid = (w.lo + w.hi) / 2;
+        const probe = (d) => inRegion(alongX ? [mid, c0 + d] : [c0 + d, mid], core);
+        const pp = probe(0.01), pm = probe(-0.01);
+        if (pp !== pm) { dir = pp ? 1 : -1; break; }
+      }
       if (!dir) continue;
       const strip = intersect(core, [rect(alongX, lo, hi, c0, c0 + dir * BIG)]);
       if (!strip.length) continue;
@@ -1355,7 +1362,9 @@ function orderShortest(items, pos, entry, exit, budgetMs = 150) {
   let bestCost = cost(seq);
   const t0 = Date.now();
   const maxEval = budgetMs * ORDER_EVALS_PER_MS;
-  const more = () => nEval < maxEval && Date.now() - t0 < budgetMs * 20;
+  // (the clock is only a guard for a slow machine; tests turn it off so the
+  // order depends on the work done alone - globalThis.CABCAM_NO_CLOCK)
+  const more = () => nEval < maxEval && (globalThis.CABCAM_NO_CLOCK || Date.now() - t0 < budgetMs * 20);
   let improved = true;
   while (improved && more()) {
     improved = false;
