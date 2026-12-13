@@ -193,6 +193,13 @@ td select.overridden { border-color: var(--accent); color: var(--accent); }
 /* Onshape keys dialog */
 #keysDlg { border: 1px solid var(--line, #ccc); border-radius: 8px; padding: 0; max-width: 460px; width: calc(100% - 32px); background: var(--panel, #fff); color: inherit; }
 #keysDlg::backdrop { background: rgba(0, 0, 0, 0.35); }
+#stepMatDlg { border: 1px solid var(--line, #ccc); border-radius: 8px; padding: 0; max-width: 560px; width: calc(100% - 32px); background: var(--panel, #fff); color: inherit; }
+#stepMatDlg::backdrop { background: rgba(0, 0, 0, 0.35); }
+.step-mats { border-collapse: collapse; width: 100%; }
+.step-mats th, .step-mats td { padding: 4px 6px; text-align: left; border-bottom: 1px solid var(--line, #ddd); }
+.step-mats th { font-size: 11px; text-transform: uppercase; color: #666; }
+.step-mats td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.step-mats input[type=text] { width: 100%; }
 .keys-form { padding: 18px 20px; display: grid; gap: 10px; }
 .keys-form h3 { margin: 0; }
 .keys-form input { width: 100%; }

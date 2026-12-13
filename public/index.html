@@ -67,6 +67,8 @@
         </label>
         <div class="row">
           <button id="fetchParts" class="primary">Get parts</button>
+          <button id="importStep" title="Parts from a STEP file (in Onshape: right-click the Part Studio tab, Export, STEP). Every flat body becomes a part; hardware and shaped bodies are left out.">Import STEP…</button>
+          <input type="file" id="stepFile" accept=".step,.stp,.STEP,.STP" hidden />
         </div>
         <p id="sourceInfo" class="muted small"></p>
         <button id="saveRaw" class="link" hidden>Save raw Onshape data (for troubleshooting)</button>
@@ -294,6 +296,18 @@
     <iframe id="ppFrame" title="Print preview"></iframe>
     <div id="ppDoc" class="pp-doc" hidden></div>
   </div>
+  <dialog id="stepMatDlg">
+    <form method="dialog" class="keys-form">
+      <h3>Materials for the STEP parts</h3>
+      <p class="small muted">A STEP file carries no materials. Each thickness gets one; parts can still be changed in the list. Remembered for the next import.</p>
+      <table class="step-mats"><thead><tr><th>Thickness</th><th>Parts</th><th>Material</th><th title="Leave these parts unticked">Don't cut</th></tr></thead><tbody id="stepMatRows"></tbody></table>
+      <datalist id="stepMats"></datalist>
+      <div class="row">
+        <button type="button" id="stepMatApply" class="primary">Apply</button>
+        <button value="cancel" class="link">Leave unassigned</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="keysDlg">
     <form method="dialog" class="keys-form">
       <h3>Onshape API keys</h3>

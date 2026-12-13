@@ -2451,6 +2451,64 @@ $('#fetchParts').onclick = (e) => busy(e.target, async () => {
   setParts(await api('/api/extract', { method: 'POST', body: JSON.stringify({ url }) }));
   refreshStatus();
 });
+// ---------- STEP import ----------
+// Parts from a STEP file come in Unassigned (a STEP file has no materials):
+// each thickness gets a material, remembered on this computer for next time.
+const STEP_MATS_KEY = 'cabcam.stepMaterials';
+const stepMats = () => { try { return JSON.parse(localStorage.getItem(STEP_MATS_KEY)) || {}; } catch { return {}; } };
+const tKey = (t) => Number(t).toFixed(3);
+$('#importStep').onclick = () => $('#stepFile').click();
+$('#stepFile').onchange = (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  busy($('#importStep'), async () => {
+    const text = await f.text();
+    setParts(await api(`/api/step?name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: text }));
+    askStepMaterials();
+  });
+};
+function askStepMaterials() {
+  const un = job.parts.filter((p) => /^unassigned$/i.test(p.material || ''));
+  if (!un.length) return;
+  const saved = stepMats();
+  const byT = new Map();
+  for (const p of un) { const k = tKey(p.thickness); byT.set(k, (byT.get(k) || 0) + (p.qty || 1)); }
+  const known = new Set([...Object.values(saved).map((v) => v.material).filter(Boolean), ...remnants.map((r) => r.material), ...job.parts.map((p) => p.material)]);
+  known.delete('Unassigned');
+  $('#stepMats').innerHTML = [...known].sort().map((m) => `<option value="${esc(m)}">`).join('');
+  $('#stepMatRows').innerHTML = [...byT.keys()].sort((a, b) => a - b).map((k) => {
+    const s = saved[k] || {};
+    return `<tr data-t="${k}"><td class="num">${k}"</td><td class="num">${byT.get(k)}</td>` +
+      `<td><input type="text" list="stepMats" value="${esc(s.material || '')}" placeholder="Unassigned" /></td>` +
+      `<td><input type="checkbox" ${s.skip ? 'checked' : ''} /></td></tr>`;
+  }).join('');
+  $('#stepMatDlg').showModal();
+}
+$('#stepMatApply').onclick = () => {
+  const saved = stepMats();
+  const map = {};
+  for (const tr of $('#stepMatRows').querySelectorAll('tr')) {
+    const k = tr.dataset.t;
+    const material = tr.querySelector('input[type=text]').value.trim();
+    const skip = tr.querySelector('input[type=checkbox]').checked;
+    map[k] = { material, skip };
+    saved[k] = { material, skip };
+  }
+  try { localStorage.setItem(STEP_MATS_KEY, JSON.stringify(saved)); } catch {}
+  for (const p of job.parts) {
+    if (!/^unassigned$/i.test(p.material || '')) continue;
+    const m = map[tKey(p.thickness)];
+    if (!m) continue;
+    if (m.material) p.material = m.material;
+    if (m.skip) p.include = false;
+  }
+  $('#stepMatDlg').close();
+  job.nests = {};
+  renderParts();
+  renderRemnants();
+};
+
 const jobStamp = () => (job.name || 'job').replace(/[^\w-]+/g, '_').slice(0, 40);
 $('#cutListCsv').onclick = () => download(`${jobStamp()}_cutlist.csv`, cutListCSV(sortCutRows(cutListRows(runParts().filter((p) => p.qty > 0)))));   // in the on-screen sort
 $('#cutListPrint').onclick = () => {

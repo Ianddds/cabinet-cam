@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DATA_DIR, dataPath } from './lib/paths.js';
 import * as onshape from './lib/onshape.js';
 import { normalizeAll } from './lib/parts.js';
+import { readStep } from './lib/step.js';
 import { DEFAULT_LIBRARY, OLD_DEFAULT_STEPOVER, STEPOVER_DEFAULT } from './public/lib/tools.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -78,6 +79,31 @@ app.post('/api/extract', wrap(async (req, res) => {
   const info = {};
   const { parts, errors, untagged, places } = normalizeAll(raw);
   res.json({ source: { url: req.body.url, ...ref, ...info }, parts, places, errors, untagged, notices, console: fsConsole, rawCount: raw.length, ms: Date.now() - t0, raw, callsThisYear: onshape.callsThisYear() });
+}));
+
+// A STEP file (exported from Onshape: File / Export, STEP): every flat body in
+// it becomes a part, the same as one fetched from a Part Studio. Bodies that
+// aren't flat stock (hardware, shaped parts) are listed and left out.
+app.post('/api/step', express.text({ type: '*/*', limit: '400mb' }), wrap(async (req, res) => {
+  const t0 = Date.now();
+  const file = String(req.query.name || 'file.step');
+  let r;
+  try {
+    r = readStep(String(req.body || ''));
+  } catch (e) {
+    throw Object.assign(new Error(`${file}: ${e.message}`), { status: 400 });
+  }
+  const { parts, errors, places } = normalizeAll(r.raw);
+  const notices = [...r.notices];
+  if (r.skipped.length) {
+    const names = [...new Set(r.skipped.map((s) => s.name))];
+    notices.push(`${r.skipped.length} bod${r.skipped.length === 1 ? 'y is' : 'ies are'} not flat stock (hardware or shaped parts) and left out: ${names.slice(0, 12).join(', ')}${names.length > 12 ? ` +${names.length - 12} more` : ''}`);
+  }
+  const base = file.replace(/\.(step|stp)$/i, '');
+  res.json({
+    source: { url: `step:${file}`, documentName: r.fileName || base, elementName: 'STEP file', step: true },
+    parts, places, errors, notices, rawCount: r.raw.length, ms: Date.now() - t0,
+  });
 }));
 
 // Offline sample so the app can be tried without Onshape.

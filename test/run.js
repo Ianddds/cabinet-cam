@@ -2389,6 +2389,36 @@ function distSeg(p, a, b) {
   }
 }
 
+// STEP import: bodies from an Onshape STEP export (a few from a vanity job,
+// cut down from the real file) read into the same parts a Part Studio gives
+{
+  const { readStep } = await import('../lib/step.js');
+  const r = readStep(fs.readFileSync(path.join(__dirname, 'fixtures', 'panels.step'), 'utf8'));
+  const { parts, errors, places } = normalizeAll(r.raw);
+  const by = (n) => parts.find((p) => p.name === n);
+  const p142 = by('Part 142'), p139 = by('Part 139'), p94 = by('Part 94'), p121 = by('Part 121');
+  check(r.raw.length === 5 && r.skipped.length === 1 && !errors.length && places.length === 5,
+    `STEP: 5 flat bodies read, the hinge left out (${r.raw.length} read, ${r.skipped.length} skipped, ${errors.length} errors, ${places.length} placed)`);
+  check(p142 && Math.abs(p142.thickness - 0.7087) < 1e-3 && Math.abs(p142.width - 30.5) < 1e-3 && Math.abs(p142.height - 19.3758) < 1e-3 && !p142.custom,
+    `STEP: a cabinet side's size and thickness (${p142?.width} x ${p142?.height} x ${p142?.thickness}, custom ${p142?.custom})`);
+  // its two dados have their two walls paired into one cut each; the rabbet one wall
+  const cutsOf = (p) => p.pockets.map((k) => new Set((k.walls || []).map((w) => w.cut)).size + ':' + (k.walls || []).length).sort().join(' ');
+  check(p142 && cutsOf(p142) === '1:1 1:2 1:2', `STEP: dados paired, rabbet single (${p142 && cutsOf(p142)})`);
+  // stopped dados: the stop isn't a leg of its own
+  check(p139 && p139.pockets.length === 2 && p139.pockets.every((k) => (k.walls || []).length === 2 && new Set(k.walls.map((w) => w.cut)).size === 1),
+    `STEP: stopped dados keep two walls and no stop leg (${p139?.pockets.map((k) => (k.walls || []).length).join(',')})`);
+  check(p94 && p94.holes.length === 7 && p94.custom, `STEP: a panel with 7 cut-outs (${p94?.holes.length}, custom ${p94?.custom})`);
+  check(p121 && p121.pockets.length === 1 && Math.abs(p121.pockets[0].depth - 0.25) < 1e-3, `STEP: a groove 1/4" deep (${p121?.pockets.map((k) => k.depth)})`);
+  // and they nest and cut like any part
+  const s0 = structuredClone(DEFAULT_SETTINGS);
+  const tl0 = resolveTools(s0, DEFAULT_LIBRARY, []);
+  const ok = parts.filter((p) => p.include && Math.abs(p.thickness - 0.7087) < 1e-3).map((p) => ({ ...p, material: 'Ply 18 mm' }));
+  const n = nestParts(ok, { ...s0.sheet, respectGrain: true });
+  let moves = 0;
+  for (const sh of n.sheets) moves += sheetToolpaths(sh, { ...s0, ...tl0, thickness: 0.7087 }).moves.length;
+  check(n.sheets.length >= 1 && !n.unplaced?.length && moves > 100, `STEP: parts nest and toolpath (${n.sheets.length} sheet(s), ${moves} moves)`);
+}
+
 console.log(`\npocket lifts after first entry: ${liftTotal} across ${pocketTotal} pockets`);
 check(arcTotal > 20, `G-code uses arcs (${arcTotal} G2/G3 in the sample job)`);
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
