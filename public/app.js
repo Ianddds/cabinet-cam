@@ -559,7 +559,7 @@ $('#partsTable').addEventListener('click', (e) => {
 
 // ---------- settings packages (public/lib/packages.js) ----------
 let pkgStore = normalizeStore(null);
-let slotSel = '*';                     // whose settings the side cards show: '*' = job default, or a material
+const slotSel = '*';                   // packages are for the whole job (not per material)
 const pkgById = (id) => pkgStore.packages.find((p) => p.id === id) || null;
 const viewSettings = () => settingsFor(slotSel);
 const viewLibrary = () => libraryFor(slotSel);
@@ -663,10 +663,6 @@ async function autoPackages() {
   if (!job.slots['*'] && pkgStore.defaultId && pkgById(pkgStore.defaultId)) {
     if (await applyPackage('*', pkgStore.defaultId)) notes.push(`Job default: ${pkgById(pkgStore.defaultId).name}`);
   }
-  for (const m of [...new Set((job.parts || []).map((p) => p.material).filter(Boolean))]) {
-    const id = pkgStore.links[m];
-    if (id && !job.slots[m] && pkgById(id)) { if (await applyPackage(m, id)) notes.push(`${m}: ${pkgById(id).name}`); }
-  }
   return notes;
 }
 // packages changed since this job was set up from them
@@ -677,13 +673,6 @@ function packagesNewer() {
 
 function renderPackage() {
   if (!$('#pkgCard')) return;
-  const mats = [...new Set([...(job.parts || []).map((p) => p.material).filter(Boolean), ...Object.keys(job.slots || {}).filter((k) => k !== '*')])].sort();
-  if (slotSel !== '*' && !mats.includes(slotSel)) slotSel = '*';
-  $('#slotSel').innerHTML = `<option value="*">Job default (all materials)</option>` + mats.map((m) => {
-    const sl = slotFor(m), p = sl?.pkgId && pkgById(sl.pkgId);
-    return `<option value="${esc(m)}">${esc(m)} — ${sl ? (p ? esc(p.name) : 'own settings') : 'job default'}</option>`;
-  }).join('');
-  $('#slotSel').value = slotSel;
   const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
   const pkg = sl?.pkgId ? pkgById(sl.pkgId) : null;
   const head = slotSel === '*' ? ['<option value="">(no package)</option>']
@@ -700,7 +689,7 @@ function renderPackage() {
     ? (newer ? `The package was updated since this job was set up${list.length ? ` (differs: ${listed})` : ''}. This job keeps its own until you use the package's.`
       : changes.length ? `(changed) ${listed} — not saved in the package` : `As saved in the package${pkg.updated ? ` (${new Date(pkg.updated).toLocaleDateString()})` : ''}.`)
     : (slotSel === '*' ? 'No package: the settings below are this job\'s.' : sl ? 'This material has its own settings, not saved in a package.' : 'This material uses the job default. Change a setting below, or pick a package, to give it its own.');
-  $('#pkgUpdate').disabled = !pkg || !changes.length;
+  $('#pkgUpdate').disabled = !pkg;
   $('#pkgRevert').hidden = !pkg || (!changes.length && !newer);
   $('#pkgRevert').textContent = newer ? "Use the package's settings" : 'Revert';
   for (const b of ['#pkgRename', '#pkgDelete', '#pkgExport']) $(b).hidden = !pkg;
@@ -751,17 +740,53 @@ $('#pkgBits').addEventListener('change', (e) => {
   renderPackage();
 });
 
-$('#slotSel').onchange = (e) => { slotSel = e.target.value; renderSettings(); };
+// small dialogs (Electron has no prompt(); confirm() shows the app's title bar)
+function askOk(text) {
+  return new Promise((resolve) => {
+    const dlg = $('#pkgAskDlg');
+    $('#pkgAskText').textContent = text;
+    let ok = false;
+    $('#pkgAskOk').onclick = (e) => { e.preventDefault(); ok = true; dlg.close(); };
+    $('#pkgAskCancel').onclick = () => dlg.close();
+    dlg.onclose = () => { dlg.onclose = null; resolve(ok); };
+    dlg.showModal();
+    $('#pkgAskOk').focus();
+  });
+}
+// a package name typed in; null if cancelled. Names in use are refused.
+function askName(title, start = '', except = null) {
+  return new Promise((resolve) => {
+    const dlg = $('#pkgNameDlg');
+    const inp = $('#pkgNameIn');
+    const msg = $('#pkgNameMsg');
+    $('#pkgNameTitle').textContent = title;
+    inp.value = start;
+    msg.hidden = true;
+    let out = null;
+    $('#pkgNameOk').onclick = (e) => {
+      e.preventDefault();
+      const name = inp.value.trim();
+      if (!name) { msg.textContent = 'Type a name.'; msg.hidden = false; inp.focus(); return; }
+      if (pkgStore.packages.some((p) => p.id !== except && p.name.toLowerCase() === name.toLowerCase())) {
+        msg.textContent = `There is already a package called “${name}”.`; msg.hidden = false; inp.select(); return;
+      }
+      out = name;
+      dlg.close();
+    };
+    $('#pkgNameCancel').onclick = () => dlg.close();
+    dlg.onclose = () => { dlg.onclose = null; resolve(out); };
+    dlg.showModal();
+    inp.focus();
+    inp.select();
+  });
+}
+
 $('#pkgSel').onchange = async (e) => {
   const v = e.target.value;
   if (v === '__own') return;
   if (!v) {
-    if (slotSel === '*') { if (job.slots?.['*']) job.slots['*'].pkgId = null; pkgStore.defaultId = null; }
-    else {
-      if (job.slots?.[slotSel] && !confirm(`${slotSel} goes back to the job default settings (its own are dropped)?`)) { renderPackage(); return; }
-      delete job.slots[slotSel];
-      delete pkgStore.links[slotSel];
-    }
+    if (job.slots?.['*']) job.slots['*'].pkgId = null;
+    pkgStore.defaultId = null;
     savePackages();
     markStale();
     renderSettings();
@@ -769,18 +794,18 @@ $('#pkgSel').onchange = async (e) => {
   }
   const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
   if (sl && slotChanges(slotSettingsOf(slotSel), sl.tools, pkgById(sl.pkgId), library).length &&
-      !confirm('The settings shown have changes that aren\'t saved in a package. Load the other package anyway?')) { renderPackage(); return; }
+      !(await askOk(`The settings have changes that aren't saved in “${pkgById(sl.pkgId).name}”. Load “${pkgById(v).name}” anyway?`))) { renderPackage(); return; }
   await applyPackage(slotSel, v);
-  // remembered: the default package for new jobs, or the package for this material in every job
-  if (slotSel === '*') pkgStore.defaultId = v; else pkgStore.links[slotSel] = v;
+  // remembered: new jobs start with the last package picked
+  pkgStore.defaultId = v;
   savePackages();
   renderSettings();
 };
-$('#pkgUpdate').onclick = () => {
+$('#pkgUpdate').onclick = async () => {
   const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
   const old = sl && pkgById(sl.pkgId);
   if (!old) return;
-  if (!confirm(`Save these settings and bits into “${old.name}”? Every material and future job that uses it gets them.`)) return;
+  if (!(await askOk(`Are you sure you want to update the settings for “${old.name}”?`))) return;
   const next = makePackage({ id: old.id, name: old.name, notes: old.notes, settings: slotSettingsOf(slotSel), tools: sl.tools, library });
   pkgStore.packages = pkgStore.packages.map((p) => (p.id === old.id ? next : p));
   sl.pkgStamp = next.updated;
@@ -788,17 +813,16 @@ $('#pkgUpdate').onclick = () => {
   savePackages();
   renderPackage();
 };
-$('#pkgSaveAs').onclick = () => {
-  const name = (prompt('Name for the new package', slotSel === '*' ? '' : slotSel) || '').trim();
+$('#pkgSaveAs').onclick = async () => {
+  const name = await askName('Save new package');
   if (!name) return;
-  if (pkgStore.packages.some((p) => p.name.toLowerCase() === name.toLowerCase()) && !confirm(`There is already a package called “${name}”. Save another with the same name?`)) return;
   const sl = slotSel === '*' ? ensureSlot('*') : ensureSlot(slotSel);
   const next = makePackage({ id: newPackageId(pkgStore.packages), name, settings: slotSettingsOf(slotSel), tools: sl.tools, library });
   pkgStore.packages.push(next);
   sl.pkgId = next.id;
   sl.pkgStamp = next.updated;
   sl.tools = packageTools(next);
-  if (slotSel === '*') pkgStore.defaultId = next.id; else pkgStore.links[slotSel] = next.id;
+  pkgStore.defaultId = next.id;
   savePackages();
   renderSettings();
 };
@@ -806,20 +830,20 @@ $('#pkgRevert').onclick = async () => {
   const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
   if (sl?.pkgId) await applyPackage(slotSel, sl.pkgId);
 };
-$('#pkgRename').onclick = () => {
+$('#pkgRename').onclick = async () => {
   const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
   const p = sl && pkgById(sl.pkgId);
   if (!p) return;
-  const name = (prompt('New name', p.name) || '').trim();
+  const name = await askName('Rename package', p.name, p.id);
   if (!name || name === p.name) return;
   p.name = name;
   savePackages();
   renderPackage();
 };
-$('#pkgDelete').onclick = () => {
+$('#pkgDelete').onclick = async () => {
   const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
   const p = sl && pkgById(sl.pkgId);
-  if (!p || !confirm(`Delete the package “${p.name}” from this computer? Jobs set up from it keep their settings.`)) return;
+  if (!p || !(await askOk(`Are you sure you want to delete the package “${p.name}”? Jobs set up from it keep their settings.`))) return;
   pkgStore.packages = pkgStore.packages.filter((x) => x.id !== p.id);
   for (const k of Object.keys(pkgStore.links)) if (pkgStore.links[k] === p.id) delete pkgStore.links[k];
   if (pkgStore.defaultId === p.id) pkgStore.defaultId = null;
@@ -844,13 +868,13 @@ $('#pkgFile').onchange = async (e) => {
     if (!p || !p.name || !p.settings || !Array.isArray(p.tools)) throw new Error(`${f.name} isn't a Cabinet CAM package`);
     const have = pkgById(p.id);
     if (have) {
-      if (confirm(`“${have.name}” is already on this computer. Replace it with the one in ${f.name}?`)) pkgStore.packages = pkgStore.packages.filter((x) => x.id !== p.id);
+      if (await askOk(`“${have.name}” is already on this computer. Replace it with the one in ${f.name}?`)) pkgStore.packages = pkgStore.packages.filter((x) => x.id !== p.id);
       else p.id = newPackageId(pkgStore.packages);
     }
     pkgStore.packages.push(p);
     savePackages();
     renderPackage();
-    showMessages([{ text: `Package “${p.name}” added. Pick it under Package for the job default or a material; any bit it uses that differs from this computer's tool library is listed then.` }]);
+    showMessages([{ text: `Package “${p.name}” added. Pick it under Package; any bit it uses that differs from this computer's tool library is listed then.` }]);
   } catch (err) { showMessages([{ error: true, text: `Import failed: ${err.message}` }]); }
 };
 
@@ -2896,8 +2920,8 @@ $('#openJob').onchange = async (e) => {
 async function loadJob(id) {
   try {
     const j = await api(`/api/jobs/${encodeURIComponent(id)}`);
-    job = { ...j, settings: mergeSettings(j.settings), slots: j.slots || {} };
-    slotSel = '*';
+    // (packages are per job now: settings kept per material by older versions are dropped)
+    job = { ...j, settings: mergeSettings(j.settings), slots: j.slots?.['*'] ? { '*': j.slots['*'] } : {} };
     delete job.grainRules;   // per-type grain rules are gone: a part's own choice, then the model
     $('#jobName').value = job.name || '';
     $('#osUrl').value = job.source?.url || '';

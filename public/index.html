@@ -77,12 +77,11 @@
       <div class="side-scroll">
       <section class="card" id="pkgCard">
         <div class="card-head"><h2>Package</h2><span id="pkgSaved" class="muted small"></span></div>
-        <label class="field" title="The Sheet, Tools and Cutting settings below are for this. A material with its own package (or its own settings) cuts with those; the rest use the job default.">Settings for<select id="slotSel"></select></label>
         <label class="field">Package<select id="pkgSel"></select></label>
         <p id="pkgState" class="small"></p>
         <div class="row wrap">
-          <button id="pkgUpdate" title="Save these settings and bits into the package">Update package</button>
-          <button id="pkgSaveAs" title="Save these settings and bits as a new package">Save as new…</button>
+          <button id="pkgUpdate" title="Save these settings and bits into the selected package">Update</button>
+          <button id="pkgSaveAs" title="Save these settings and bits as a new package with a name you type">Save new…</button>
           <button id="pkgRevert" class="link" title="Back to the package's settings and bits">Revert</button>
         </div>
         <details id="pkgBitsBox">
@@ -321,6 +320,26 @@
     <iframe id="ppFrame" title="Print preview"></iframe>
     <div id="ppDoc" class="pp-doc" hidden></div>
   </div>
+  <dialog id="pkgNameDlg">
+    <form method="dialog" class="keys-form">
+      <h3 id="pkgNameTitle">Save new package</h3>
+      <label class="field">Name<input type="text" id="pkgNameIn" autocomplete="off" /></label>
+      <p id="pkgNameMsg" class="small changed" hidden></p>
+      <div class="row">
+        <button type="button" id="pkgNameCancel">Cancel</button>
+        <button type="submit" id="pkgNameOk" class="primary">OK</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="pkgAskDlg">
+    <form method="dialog" class="keys-form">
+      <p id="pkgAskText"></p>
+      <div class="row">
+        <button type="button" id="pkgAskCancel">Cancel</button>
+        <button type="submit" id="pkgAskOk" class="primary">OK</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="pkgDriftDlg">
     <form method="dialog" class="keys-form">
       <h3 id="pkgDriftTitle">The tool library has changed</h3>
