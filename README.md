@@ -1,5 +1,7 @@
 # Cabinet CAM (proof of concept)
 
+Use at your own risk.
+
 Onshape Part Studio → flat parts → sheet nesting → G-code, for cabinet case parts.
 Profiles and dados/rabbets only. Runs locally; 
 
