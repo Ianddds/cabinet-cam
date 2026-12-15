@@ -13,6 +13,7 @@ import { DATA_DIR, dataPath } from './lib/paths.js';
 import * as onshape from './lib/onshape.js';
 import { normalizeAll } from './lib/parts.js';
 import { readStep } from './lib/step.js';
+import { normalizeStore } from './public/lib/packages.js';
 import { DEFAULT_LIBRARY, OLD_DEFAULT_STEPOVER, STEPOVER_DEFAULT } from './public/lib/tools.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -202,6 +203,21 @@ app.put('/api/tools', wrap(async (req, res) => {
   }
   fs.writeFileSync(TOOLS, JSON.stringify(list, null, 2));
   res.json({ ok: true, count: list.length });
+}));
+
+// ---------- settings packages ----------
+// Cutting settings + bit copies saved by name, and which material uses which
+// (public/lib/packages.js). Kept on this PC, like the tool library.
+const PACKAGES = dataPath('packages.json');
+const readPackages = () => {
+  try { return normalizeStore(JSON.parse(fs.readFileSync(PACKAGES, 'utf8'))); } catch { return normalizeStore(null); }
+};
+app.get('/api/packages', (req, res) => res.json(readPackages()));
+app.put('/api/packages', wrap(async (req, res) => {
+  const db = normalizeStore(req.body);
+  if (db.packages.some((p) => typeof p.name !== 'string' || !p.name.trim())) return res.status(400).json({ error: 'Each package needs a name' });
+  fs.writeFileSync(PACKAGES, JSON.stringify(db, null, 2));
+  res.json({ ok: true, count: db.packages.length });
 }));
 
 // ---------- remnants ----------

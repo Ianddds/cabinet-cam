@@ -75,7 +75,31 @@
       </section>
 
       <div class="side-scroll">
-      <section class="card">
+      <section class="card" id="pkgCard">
+        <div class="card-head"><h2>Package</h2><span id="pkgSaved" class="muted small"></span></div>
+        <label class="field" title="The Sheet, Tools and Cutting settings below are for this. A material with its own package (or its own settings) cuts with those; the rest use the job default.">Settings for<select id="slotSel"></select></label>
+        <label class="field">Package<select id="pkgSel"></select></label>
+        <p id="pkgState" class="small"></p>
+        <div class="row wrap">
+          <button id="pkgUpdate" title="Save these settings and bits into the package">Update package</button>
+          <button id="pkgSaveAs" title="Save these settings and bits as a new package">Save as new…</button>
+          <button id="pkgRevert" class="link" title="Back to the package's settings and bits">Revert</button>
+        </div>
+        <details id="pkgBitsBox">
+          <summary class="small">Bit settings in this package</summary>
+          <p class="muted small">Feeds, stepdown and the rest for these bits, for this package only. The tool library keeps its own values; a package is told when the library changes and asks before taking anything from it.</p>
+          <div id="pkgBits"></div>
+        </details>
+        <div class="row wrap small">
+          <button class="link" id="pkgRename">Rename</button>
+          <button class="link" id="pkgDelete">Delete</button>
+          <button class="link" id="pkgExport">Export…</button>
+          <button class="link" id="pkgImport">Import…</button>
+          <input type="file" id="pkgFile" accept=".cabpkg,.json" hidden />
+        </div>
+      </section>
+
+      <section class="card pkg-scoped">
         <h2>Sheet</h2>
         <div class="grid2">
           <label class="field">Length X<input type="number" step="0.125" data-path="sheet.sheetW" /></label>
@@ -115,7 +139,7 @@
         </details>
       </section>
 
-      <section class="card">
+      <section class="card pkg-scoped">
         <h2>Tools</h2>
         <label class="field">Profile tool<select data-path="profileToolId" id="profileToolSel"></select></label>
         <label class="field">Dado tool<select data-path="dadoToolId" id="dadoToolSel"></select></label>
@@ -124,9 +148,10 @@
         </div>
         <p class="muted small">Round holes within 0.006" of a hole tool (or the profile/dado bit) are drilled. Bigger blind holes are milled; bigger through holes get an inside contour.</p>
         <button id="openLibrary" class="link">Edit tool library…</button>
+        <p class="muted small" id="pkgToolsNote" hidden>The bits' feeds and stepdown come from the package (Package card); the library's own values aren't used for them.</p>
       </section>
 
-      <section class="card">
+      <section class="card pkg-scoped">
         <h2>Cutting</h2>
         <div class="grid2">
           <label class="field">Safe Z<input type="number" step="0.05" data-path="safeZ" /></label>
@@ -296,6 +321,16 @@
     <iframe id="ppFrame" title="Print preview"></iframe>
     <div id="ppDoc" class="pp-doc" hidden></div>
   </div>
+  <dialog id="pkgDriftDlg">
+    <form method="dialog" class="keys-form">
+      <h3 id="pkgDriftTitle">The tool library has changed</h3>
+      <p class="muted small">These bits were changed in the tool library since the package was saved. The package keeps its own values unless you take the library's.</p>
+      <div id="pkgDriftRows"></div>
+      <div class="row">
+        <button type="button" id="pkgDriftApply" class="primary">Continue</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="stepMatDlg">
     <form method="dialog" class="keys-form">
       <h3>Materials for the STEP parts</h3>

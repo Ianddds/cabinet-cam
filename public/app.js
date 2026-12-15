@@ -6,6 +6,7 @@ import { sheetToolpaths, sheetTabs, minTabsFor, screwR, rectsOutline, screwCheck
 import { post, postWithWarnings, fileExtension, SBP_MAX_TOOL, toolNumberOk } from './lib/post.js';
 import { parsePP } from './lib/vpp.js';
 import { DEFAULT_LIBRARY, TOOL_FIELDS, newTool, resolveTools, sharedGap, finishAllowOf } from './lib/tools.js';
+import { PACKAGE_KEYS, BIT_KEYS, pickSettings, bitCopies, slotLibrary, makePackage, newPackageId, libraryDrift, applyDrift, slotChanges, packageTools, normalizeStore, stripBit } from './lib/packages.js';
 import { cutListRows, cutListCSV, fraction, roleName, guessKind, linealStock, sheetStockParts, sheetMapSvg } from './lib/cutlist.js';
 import { layoutsHTML } from './lib/printsheets.js';
 import { constructionHTML } from './lib/construction.js';
@@ -25,7 +26,22 @@ function rememberSettings() {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(job.settings)); } catch {}
 }
 
-let job = { id: null, name: '', source: null, parts: [], settings: loadSavedSettings() };
+let job = { id: null, name: '', source: null, parts: [], settings: loadSavedSettings(), slots: {} };
+
+// ---------- settings by material (packages) ----------
+// job.slots['*'] = the job default's package and bit copies (its settings are
+// job.settings); job.slots[material] = a material with its own settings
+// (a package, or settings changed for it). public/lib/packages.js.
+const slotFor = (mat) => (mat && mat !== '*' && job.slots?.[mat]) || null;
+// a material's settings: the job's, with its own package settings over them
+function settingsFor(mat) {
+  const sl = slotFor(mat);
+  return sl ? { ...job.settings, ...JSON.parse(JSON.stringify(sl.settings)) } : job.settings;
+}
+// the bit copies a material cuts with (its own slot's, else the job default's)
+const bitSlot = (mat) => slotFor(mat) || job.slots?.['*'] || null;
+const libraryFor = (mat) => { const sl = bitSlot(mat); return sl?.tools?.length ? slotLibrary(library, sl.tools) : library; };
+const toolsFor = (mat) => resolveTools(settingsFor(mat), libraryFor(mat), job.toolSnapshot || []);
 let results = []; // [{ group, sheets: [{ sheet, tp, file, text }] , unplaced }]
 // Parts, tools or settings changed since the sheets were made: they wait for
 // Update sheets instead of re-nesting / re-planning every sheet on each change.
@@ -191,6 +207,7 @@ function setParts(data) {
   ]);
   renderParts();
   renderRemnants();
+  autoPackages().then((notes) => { if (notes.length) showMessages([{ text: 'Settings from packages:', items: notes }]); renderSettings(); });
 }
 
 // ---------- cabinets in this run ----------
@@ -540,6 +557,303 @@ $('#partsTable').addEventListener('click', (e) => {
   renderParts();
 });
 
+// ---------- settings packages (public/lib/packages.js) ----------
+let pkgStore = normalizeStore(null);
+let slotSel = '*';                     // whose settings the side cards show: '*' = job default, or a material
+const pkgById = (id) => pkgStore.packages.find((p) => p.id === id) || null;
+const viewSettings = () => settingsFor(slotSel);
+const viewLibrary = () => libraryFor(slotSel);
+const isPkgKey = (path) => PACKAGE_KEYS.includes(String(path).split('.')[0]);
+const slotSettingsOf = (mat) => (mat === '*' ? job.settings : slotFor(mat)?.settings || job.settings);
+const deep = (v) => JSON.parse(JSON.stringify(v));
+// a material's own settings, made from the job default's the first time one is changed
+function ensureSlot(mat) {
+  job.slots = job.slots || {};
+  if (mat === '*') return (job.slots['*'] = job.slots['*'] || { pkgId: null, pkgStamp: null, tools: [] });
+  if (!job.slots[mat]) job.slots[mat] = { pkgId: null, pkgStamp: null, settings: pickSettings(job.settings), tools: deep(job.slots['*']?.tools || []) };
+  return job.slots[mat];
+}
+// where a changed setting goes: package settings with a material picked -> that material's own
+function writeTarget(path) {
+  if (!isPkgKey(path) || slotSel === '*') return job.settings;
+  return ensureSlot(slotSel).settings;
+}
+
+let pkgSaveTimer = null;
+function savePackages() {
+  $('#pkgSaved').textContent = 'Saving…';
+  clearTimeout(pkgSaveTimer);
+  pkgSaveTimer = setTimeout(async () => {
+    try { await api('/api/packages', { method: 'PUT', body: JSON.stringify(pkgStore) }); $('#pkgSaved').textContent = 'Saved'; }
+    catch (e) { $('#pkgSaved').textContent = `Not saved: ${e.message}`; }
+  }, 300);
+}
+async function loadPackages() {
+  try { pkgStore = normalizeStore(await api('/api/packages')); } catch { /* offline: none */ }
+  renderPackage();
+}
+
+const fmtVal = (v) => (v == null || v === '' ? '—' : typeof v === 'number' ? String(+v.toFixed(4)) : String(v));
+const bitLabel = (k) => (TOOL_FIELDS.find(([f]) => f === k) || [k, k === 'name' ? 'Name' : k === 'type' ? 'Type' : k])[1];
+
+// The tool library changed since the package was saved: list it and ask, bit
+// by bit, whether to take the library's values. Resolves to the package as it
+// now is (saved if anything was taken or reviewed).
+function reviewDrift(pkg) {
+  const drift = libraryDrift(pkg, library);
+  if (!drift.length) return Promise.resolve(pkg);
+  return new Promise((resolve) => {
+    $('#pkgDriftTitle').textContent = `“${pkg.name}”: the tool library has changed`;
+    $('#pkgDriftRows').innerHTML = drift.map((d) => d.kind === 'missing'
+      ? `<div class="pkg-drift" data-id="${esc(d.id)}"><b>${esc(d.name)}</b> is no longer in the tool library. The package keeps its copy.
+           <label class="check"><input type="checkbox" data-add checked> Add it back to the tool library</label></div>`
+      : `<div class="pkg-drift" data-id="${esc(d.id)}"><b>${esc(d.name)}</b>
+           <table><tr><th></th><th>Library then</th><th>Library now</th><th>Package</th></tr>
+           ${d.changes.map((c) => `<tr><td>${esc(bitLabel(c.key))}</td><td>${esc(fmtVal(c.was))}</td><td>${esc(fmtVal(c.now))}</td><td>${esc(fmtVal(c.pkg))}</td></tr>`).join('')}</table>
+           <label class="check"><input type="radio" name="dr_${esc(d.id)}" value="keep" checked> Keep the package's values</label>
+           <label class="check"><input type="radio" name="dr_${esc(d.id)}" value="take"> Take the library's new values</label></div>`).join('');
+    const dlg = $('#pkgDriftDlg');
+    const done = () => {
+      const take = {};
+      let added = 0;
+      for (const row of $('#pkgDriftRows').querySelectorAll('.pkg-drift')) {
+        const id = row.dataset.id;
+        if (row.querySelector('[data-add]')?.checked) {
+          const t = pkg.tools.find((x) => x.id === id);
+          if (t && !library.some((x) => x.id === id)) { library.push(stripBit(t)); added++; }
+        }
+        if (row.querySelector('input[value="take"]')?.checked) take[id] = true;
+      }
+      if (added) saveLibrary();
+      const next = applyDrift(pkg, library, take);
+      pkgStore.packages = pkgStore.packages.map((p) => (p.id === next.id ? next : p));
+      savePackages();
+      resolve(next);
+    };
+    $('#pkgDriftApply').onclick = () => { dlg.close(); };
+    dlg.onclose = () => { dlg.onclose = null; done(); };
+    dlg.showModal();
+  });
+}
+
+// Load a package into the job default ('*') or a material: its settings and its bits.
+async function applyPackage(mat, id) {
+  let pkg = pkgById(id);
+  if (!pkg) return false;
+  pkg = await reviewDrift(pkg);
+  job.slots = job.slots || {};
+  const tools = packageTools(pkg);
+  if (mat === '*') {
+    Object.assign(job.settings, deep(pkg.settings));
+    job.slots['*'] = { pkgId: pkg.id, pkgStamp: pkg.updated, tools };
+    rememberSettings();
+  } else {
+    job.slots[mat] = { pkgId: pkg.id, pkgStamp: pkg.updated, settings: { ...pickSettings(job.settings), ...deep(pkg.settings) }, tools };
+  }
+  markStale();
+  renderSettings();
+  return true;
+}
+
+// New parts (or a new job): materials linked to a package get it, the job
+// default gets the default package - unless they already have settings.
+async function autoPackages() {
+  const notes = [];
+  job.slots = job.slots || {};
+  if (!job.slots['*'] && pkgStore.defaultId && pkgById(pkgStore.defaultId)) {
+    if (await applyPackage('*', pkgStore.defaultId)) notes.push(`Job default: ${pkgById(pkgStore.defaultId).name}`);
+  }
+  for (const m of [...new Set((job.parts || []).map((p) => p.material).filter(Boolean))]) {
+    const id = pkgStore.links[m];
+    if (id && !job.slots[m] && pkgById(id)) { if (await applyPackage(m, id)) notes.push(`${m}: ${pkgById(id).name}`); }
+  }
+  return notes;
+}
+// packages changed since this job was set up from them
+function packagesNewer() {
+  return Object.entries(job.slots || {}).filter(([, sl]) => sl?.pkgId && pkgById(sl.pkgId) && sl.pkgStamp && pkgById(sl.pkgId).updated > sl.pkgStamp)
+    .map(([m, sl]) => `${m === '*' ? 'Job default' : m}: “${pkgById(sl.pkgId).name}” was updated since this job was set up (Package card → Use the package's settings)`);
+}
+
+function renderPackage() {
+  if (!$('#pkgCard')) return;
+  const mats = [...new Set([...(job.parts || []).map((p) => p.material).filter(Boolean), ...Object.keys(job.slots || {}).filter((k) => k !== '*')])].sort();
+  if (slotSel !== '*' && !mats.includes(slotSel)) slotSel = '*';
+  $('#slotSel').innerHTML = `<option value="*">Job default (all materials)</option>` + mats.map((m) => {
+    const sl = slotFor(m), p = sl?.pkgId && pkgById(sl.pkgId);
+    return `<option value="${esc(m)}">${esc(m)} — ${sl ? (p ? esc(p.name) : 'own settings') : 'job default'}</option>`;
+  }).join('');
+  $('#slotSel').value = slotSel;
+  const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
+  const pkg = sl?.pkgId ? pkgById(sl.pkgId) : null;
+  const head = slotSel === '*' ? ['<option value="">(no package)</option>']
+    : ['<option value="">Same as the job default</option>', ...(sl && !pkg ? ['<option value="__own">Own settings (not in a package)</option>'] : [])];
+  $('#pkgSel').innerHTML = head.join('') + pkgStore.packages.slice().sort((a, b) => a.name.localeCompare(b.name)).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  $('#pkgSel').value = pkg ? pkg.id : (sl && slotSel !== '*' ? '__own' : '');
+  const changes = pkg ? slotChanges(slotSettingsOf(slotSel), sl.tools, pkg, library) : [];
+  const newer = !!(pkg && sl.pkgStamp && pkg.updated > sl.pkgStamp);
+  const st = $('#pkgState');
+  st.classList.toggle('changed', changes.length > 0 || newer);
+  const list = changes.map(pkgKeyLabel);
+  const listed = list.length > 6 ? list.slice(0, 6).join(', ') + ` +${list.length - 6}` : list.join(', ');
+  st.textContent = pkg
+    ? (newer ? `The package was updated since this job was set up${list.length ? ` (differs: ${listed})` : ''}. This job keeps its own until you use the package's.`
+      : changes.length ? `(changed) ${listed} — not saved in the package` : `As saved in the package${pkg.updated ? ` (${new Date(pkg.updated).toLocaleDateString()})` : ''}.`)
+    : (slotSel === '*' ? 'No package: the settings below are this job\'s.' : sl ? 'This material has its own settings, not saved in a package.' : 'This material uses the job default. Change a setting below, or pick a package, to give it its own.');
+  $('#pkgUpdate').disabled = !pkg || !changes.length;
+  $('#pkgRevert').hidden = !pkg || (!changes.length && !newer);
+  $('#pkgRevert').textContent = newer ? "Use the package's settings" : 'Revert';
+  for (const b of ['#pkgRename', '#pkgDelete', '#pkgExport']) $(b).hidden = !pkg;
+  $('#pkgToolsNote').hidden = !(bitSlot(slotSel)?.tools?.length);
+  // the cards below say whose settings they are
+  for (const h of document.querySelectorAll('.side .pkg-scoped h2')) {
+    let chip = h.querySelector('.slot-chip');
+    if (!chip) { chip = document.createElement('span'); chip.className = 'slot-chip'; h.append(chip); }
+    chip.textContent = slotSel === '*' ? '' : ` · ${slotSel}`;
+  }
+  renderPkgBits();
+}
+
+// a package setting's name as the side cards show it
+const PKG_KEY_NAMES = { sheet: 'sheet size / trim / spacing', tabs: 'tabs', screws: 'screws', holeToolIds: 'drill bits', profileToolId: 'profile tool', dadoToolId: 'dado tool', climb: 'cut direction' };
+function pkgKeyLabel(k) {
+  if (k.startsWith('bit ')) return k;
+  if (PKG_KEY_NAMES[k]) return PKG_KEY_NAMES[k];
+  const el = document.querySelector(`[data-path="${k}"]`);
+  const lab = el?.closest('label');
+  const t = lab ? [...lab.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ').replace(/\s+/g, ' ').trim() : '';
+  return (t || k).toLowerCase();
+}
+function renderPkgBits() {
+  const st = viewSettings();
+  const own = bitSlot(slotSel)?.tools || [];
+  const bits = bitCopies(st, library, own);
+  $('#pkgBits').innerHTML = bits.map((t) => {
+    const lib = library.find((x) => x.id === t.id) || {};
+    return `<div class="pkg-bit" data-bit="${esc(t.id)}"><b>${esc(t.name)}</b>${own.some((x) => x.id === t.id) ? '' : ' <span class="muted small">(library values)</span>'}
+      <div class="grid3">${TOOL_FIELDS.filter(([k]) => k !== 'num' && k !== 'dia').map(([k, label, step]) => {
+        const differs = lib[k] !== undefined && String(lib[k] ?? '') !== String(t[k] ?? '');
+        return `<label class="field">${label}<input type="number" step="${step}" data-bk="${k}" value="${t[k] ?? ''}"${differs ? ` class="differs" title="Library: ${esc(fmtVal(lib[k]))}"` : ''}></label>`;
+      }).join('')}</div></div>`;
+  }).join('') || '<p class="muted small">No bits picked.</p>';
+}
+$('#pkgBits').addEventListener('change', (e) => {
+  const k = e.target.dataset.bk;
+  const card = e.target.closest('[data-bit]');
+  if (!k || !card) return;
+  const id = card.dataset.bit;
+  // the copy belongs to the slot whose settings are shown (made if it hasn't one)
+  const sl = slotSel === '*' ? ensureSlot('*') : ensureSlot(slotSel);
+  let t = sl.tools.find((x) => x.id === id);
+  if (!t) { t = bitCopies(viewSettings(), library, []).find((x) => x.id === id); if (!t) return; t = deep(t); sl.tools.push(t); }
+  t[k] = parseFloat(e.target.value) || 0;
+  markStale();
+  renderPackage();
+});
+
+$('#slotSel').onchange = (e) => { slotSel = e.target.value; renderSettings(); };
+$('#pkgSel').onchange = async (e) => {
+  const v = e.target.value;
+  if (v === '__own') return;
+  if (!v) {
+    if (slotSel === '*') { if (job.slots?.['*']) job.slots['*'].pkgId = null; pkgStore.defaultId = null; }
+    else {
+      if (job.slots?.[slotSel] && !confirm(`${slotSel} goes back to the job default settings (its own are dropped)?`)) { renderPackage(); return; }
+      delete job.slots[slotSel];
+      delete pkgStore.links[slotSel];
+    }
+    savePackages();
+    markStale();
+    renderSettings();
+    return;
+  }
+  const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
+  if (sl && slotChanges(slotSettingsOf(slotSel), sl.tools, pkgById(sl.pkgId), library).length &&
+      !confirm('The settings shown have changes that aren\'t saved in a package. Load the other package anyway?')) { renderPackage(); return; }
+  await applyPackage(slotSel, v);
+  // remembered: the default package for new jobs, or the package for this material in every job
+  if (slotSel === '*') pkgStore.defaultId = v; else pkgStore.links[slotSel] = v;
+  savePackages();
+  renderSettings();
+};
+$('#pkgUpdate').onclick = () => {
+  const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
+  const old = sl && pkgById(sl.pkgId);
+  if (!old) return;
+  if (!confirm(`Save these settings and bits into “${old.name}”? Every material and future job that uses it gets them.`)) return;
+  const next = makePackage({ id: old.id, name: old.name, notes: old.notes, settings: slotSettingsOf(slotSel), tools: sl.tools, library });
+  pkgStore.packages = pkgStore.packages.map((p) => (p.id === old.id ? next : p));
+  sl.pkgStamp = next.updated;
+  sl.tools = packageTools(next);
+  savePackages();
+  renderPackage();
+};
+$('#pkgSaveAs').onclick = () => {
+  const name = (prompt('Name for the new package', slotSel === '*' ? '' : slotSel) || '').trim();
+  if (!name) return;
+  if (pkgStore.packages.some((p) => p.name.toLowerCase() === name.toLowerCase()) && !confirm(`There is already a package called “${name}”. Save another with the same name?`)) return;
+  const sl = slotSel === '*' ? ensureSlot('*') : ensureSlot(slotSel);
+  const next = makePackage({ id: newPackageId(pkgStore.packages), name, settings: slotSettingsOf(slotSel), tools: sl.tools, library });
+  pkgStore.packages.push(next);
+  sl.pkgId = next.id;
+  sl.pkgStamp = next.updated;
+  sl.tools = packageTools(next);
+  if (slotSel === '*') pkgStore.defaultId = next.id; else pkgStore.links[slotSel] = next.id;
+  savePackages();
+  renderSettings();
+};
+$('#pkgRevert').onclick = async () => {
+  const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
+  if (sl?.pkgId) await applyPackage(slotSel, sl.pkgId);
+};
+$('#pkgRename').onclick = () => {
+  const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
+  const p = sl && pkgById(sl.pkgId);
+  if (!p) return;
+  const name = (prompt('New name', p.name) || '').trim();
+  if (!name || name === p.name) return;
+  p.name = name;
+  savePackages();
+  renderPackage();
+};
+$('#pkgDelete').onclick = () => {
+  const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
+  const p = sl && pkgById(sl.pkgId);
+  if (!p || !confirm(`Delete the package “${p.name}” from this computer? Jobs set up from it keep their settings.`)) return;
+  pkgStore.packages = pkgStore.packages.filter((x) => x.id !== p.id);
+  for (const k of Object.keys(pkgStore.links)) if (pkgStore.links[k] === p.id) delete pkgStore.links[k];
+  if (pkgStore.defaultId === p.id) pkgStore.defaultId = null;
+  for (const s of Object.values(job.slots || {})) if (s?.pkgId === p.id) s.pkgId = null;
+  savePackages();
+  renderSettings();
+};
+$('#pkgExport').onclick = () => {
+  const sl = slotSel === '*' ? job.slots?.['*'] : slotFor(slotSel);
+  const p = sl && pkgById(sl.pkgId);
+  if (!p) return;
+  download(`${p.name.replace(/[^\w-]+/g, '_')}.cabpkg`, JSON.stringify({ format: 'cabinet-cam-package', version: 1, exported: new Date().toISOString(), package: p }, null, 1));
+};
+$('#pkgImport').onclick = () => $('#pkgFile').click();
+$('#pkgFile').onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    const p = data?.format === 'cabinet-cam-package' ? data.package : data;
+    if (!p || !p.name || !p.settings || !Array.isArray(p.tools)) throw new Error(`${f.name} isn't a Cabinet CAM package`);
+    const have = pkgById(p.id);
+    if (have) {
+      if (confirm(`“${have.name}” is already on this computer. Replace it with the one in ${f.name}?`)) pkgStore.packages = pkgStore.packages.filter((x) => x.id !== p.id);
+      else p.id = newPackageId(pkgStore.packages);
+    }
+    pkgStore.packages.push(p);
+    savePackages();
+    renderPackage();
+    showMessages([{ text: `Package “${p.name}” added. Pick it under Package for the job default or a material; any bit it uses that differs from this computer's tool library is listed then.` }]);
+  } catch (err) { showMessages([{ error: true, text: `Import failed: ${err.message}` }]); }
+};
+
 // ---------- settings form ----------
 const getPath = (o, p) => p.split('.').reduce((a, k) => a?.[k], o);
 const setPath = (o, p, v) => { const ks = p.split('.'); const last = ks.pop(); ks.reduce((a, k) => a[k], o)[last] = v; };
@@ -547,12 +861,13 @@ const setPath = (o, p, v) => { const ks = p.split('.'); const last = ks.pop(); k
 const toolLabel = (t) => `${t.name} (${(+t.dia).toFixed(3)}")`;
 
 function renderToolPickers() {
-  const st = job.settings;
-  const routers = library.filter((t) => t.type !== 'drill');
+  const st = viewSettings();
+  const lib = viewLibrary();
+  const routers = lib.filter((t) => t.type !== 'drill');
   const opt = (t, sel) => `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(toolLabel(t))}</option>`;
   $('#profileToolSel').innerHTML = routers.map((t) => opt(t, st.profileToolId)).join('');
   $('#dadoToolSel').innerHTML = `<option value="same">Same as profile tool</option>` + routers.map((t) => opt(t, st.dadoToolId)).join('');
-  $('#holeTools').innerHTML = library.map((t) => `<label><input type="checkbox" data-hole="${esc(t.id)}" ${st.holeToolIds.includes(t.id) ? 'checked' : ''}> ${esc(toolLabel(t))}</label>`).join('') ||
+  $('#holeTools').innerHTML = lib.map((t) => `<label><input type="checkbox" data-hole="${esc(t.id)}" ${st.holeToolIds.includes(t.id) ? 'checked' : ''}> ${esc(toolLabel(t))}</label>`).join('') ||
     '<span class="muted small">No tools in the library</span>';
 }
 
@@ -614,10 +929,12 @@ $('#closeLibrary').onclick = () => { $('#libraryCard').hidden = true; };
 $('#holeTools').addEventListener('change', (e) => {
   const id = e.target.dataset.hole;
   if (!id) return;
-  const ids = new Set(job.settings.holeToolIds);
+  const ids = new Set(viewSettings().holeToolIds);
   if (e.target.checked) ids.add(id); else ids.delete(id);
-  job.settings.holeToolIds = library.map((t) => t.id).filter((x) => ids.has(x));
-  rememberSettings();
+  const target = writeTarget('holeToolIds');
+  target.holeToolIds = viewLibrary().map((t) => t.id).filter((x) => ids.has(x));
+  if (target === job.settings) rememberSettings();
+  renderPackage();
   markStale();
 });
 
@@ -625,15 +942,16 @@ $('#holeTools').addEventListener('change', (e) => {
 function tabMinPreview() {
   const el = $('#tabMinPreview');
   if (!el) return;
-  const t = job.settings.tabs || {};
+  const t = viewSettings().tabs || {};
   el.textContent = 'Min tabs: ' + [[18, 2], [18, 6.5], [35, 6.5], [35, 23]].map(([w, h]) => `${w}×${h}: ${minTabsFor(t, w * h)}`).join(' · ');
 }
 
 function renderSettings() {
   setTimeout(tabMinPreview);
   renderToolPickers();
+  const vs = viewSettings();
   for (const el of document.querySelectorAll('[data-path]')) {
-    const v = getPath(job.settings, el.dataset.path);
+    const v = getPath(isPkgKey(el.dataset.path) ? vs : job.settings, el.dataset.path);
     if (el.type === 'checkbox') el.checked = !!v;
     else el.value = v ?? '';
   }
@@ -642,11 +960,12 @@ function renderSettings() {
   // the screw settings (head, clearance, depth, own file) also apply to hand-placed
   // screws, so they show when any sheet has some even with automatic screws off
   showScrewSettings();
-  $('#spacingF').hidden = !!job.settings.commonLine;
+  $('#spacingF').hidden = !!vs.commonLine;
   $('#lblHostF').hidden = job.settings.labels?.mode !== 'network';
   $('#lblShareF').hidden = job.settings.labels?.mode !== 'share';
-  $('#tabOpts').hidden = !usesTabs(job.settings);
-  $('#skinF').hidden = !usesSkin(job.settings);
+  $('#tabOpts').hidden = !usesTabs(vs);
+  $('#skinF').hidden = !usesSkin(vs);
+  renderPackage();
 }
 
 // Settings: the Machine card in a panel under the top bar. The desktop app
@@ -676,8 +995,10 @@ const onSettingChange = (e) => {
   if (el.type === 'number') v = parseFloat(v);
   if (el.type === 'number' && Number.isNaN(v) && el.dataset.blank === 'null') v = null; // blank = use the default it names
   if (el.dataset.path === 'climb') v = v === 'true';
-  setPath(job.settings, el.dataset.path, v);
-  rememberSettings();
+  // a package setting with a material picked goes to that material's own settings
+  const target = writeTarget(el.dataset.path);
+  setPath(target, el.dataset.path, v);
+  if (target === job.settings) rememberSettings();
   renderSettings();
   markStale(); // the sheets wait for Update sheets (re-planning a big job on every change lags)
 };
@@ -745,16 +1066,21 @@ const remnantsFor = (g) => (job.settings.remnants?.use === false ? [] : remnants
   .map((r) => ({ id: r.id, no: r.no, w: r.w, h: r.h, ...(r.rects?.length > 1 ? { rects: r.rects } : {}) }));
 const stockSig = (list) => (list || []).map((r) => r.id).sort().join(',');
 
-function nestGroups() {
-  const s = job.settings;
-  const rs = s.remnants || {};
+// nest options for one material (its own package settings, if it has some)
+function nestBase(mat) {
+  const s = settingsFor(mat);
+  const rs = job.settings.remnants || {};
   const base = { ...s.sheet, respectGrain: s.respectGrain, shapeStep: s.shapeStep ?? 15, shapeFlip: s.shapeFlip !== false, shapeSpacing: s.sheet.spacing, remnantTrim: rs.trim ?? 0.25, remnantMin: { side: rs.minSide ?? 8, area: rs.minArea ?? 288 } };
   // shared cut lines: parts sit exactly the profile bit apart (plus its finish
   // allowance each side), so facing edges are one roughing cut
-  if (s.commonLine) { base.spacing = sharedGap(resolveTools(s, library, job.toolSnapshot || []).tool); base.commonLine = true; }
+  if (s.commonLine) { base.spacing = sharedGap(toolsFor(mat).tool); base.commonLine = true; }
   // screw hold-downs: one near each corner of the parts' area and one at its centre
   if (s.screws?.on) base.screws = { R: screwR(s.screws), dados: s.screws.dados !== false };
+  return base;
+}
+function nestGroups() {
   return groupParts(applyGrain(runParts().filter((p) => p.include && p.qty > 0))).map((g) => {
+    const base = nestBase(g.material);
     const key = nestKey(g.parts, base) + `|rt${base.remnantTrim}`;
     const kept = job.nests?.[key];
     // a job marked as cut keeps the stock it was nested on; otherwise use what's on the rack now
@@ -825,7 +1151,7 @@ function shapesFor(nest, g, nestOpts) {
 }
 
 // what a worker needs of a part
-const slimPart = (p) => ({ id: p.id, name: p.name, width: p.width, height: p.height, qty: p.qty, include: p.include, grain: p.grain, exits: partExits(p), shape: isShapePart(p, { shapeStep: job.settings.shapeStep ?? 15 }) });
+const slimPart = (p) => ({ id: p.id, name: p.name, width: p.width, height: p.height, qty: p.qty, include: p.include, grain: p.grain, exits: partExits(p), shape: isShapePart(p, { shapeStep: settingsFor(p.material).shapeStep ?? 15 }) });
 
 // cores to search on (one is left for the page)
 const CORES = Math.max(1, Math.min(16, (navigator.hardwareConcurrency || 2) - 1));
@@ -1066,10 +1392,15 @@ async function runNest() {
   try { await runNestNow(run); } finally { nestActive -= 1; if (run === nestRun) busyPop.stop(); }
 }
 async function runNestNow(run) {
-  const s = job.settings;
-  const tl = resolveTools(s, library, job.toolSnapshot || []);
-  const problems = settingsProblems(s, tl);
-  if (problems.some((p) => p.includes('above zero') || p.startsWith('No profile tool'))) { showMessages([{ error: true, text: 'Fix tools:', items: problems }]); return; }
+  const s0 = job.settings;
+  // each material's settings and bits (its package, or the job default's)
+  const problems = [];
+  for (const mat of ['*', ...new Set(runParts().filter((p) => p.include && p.qty > 0).map((p) => p.material).filter((m) => slotFor(m)))]) {
+    const ps = settingsProblems(settingsFor(mat), toolsFor(mat));
+    for (const p of ps) if (!problems.includes(mat === '*' ? p : `${mat}: ${p}`)) problems.push(mat === '*' ? p : `${mat}: ${p}`);
+  }
+  if (problems.some((p) => p.includes('above zero') || p.includes('No profile tool'))) { showMessages([{ error: true, text: 'Fix tools:', items: problems }]); return; }
+  const s = s0;
   const res = [];   // becomes results once every sheet is planned (the old ones show till then)
   const toPlan = [];
   if (String(s.post).startsWith('pp:') && !postPP(s)) { showMessages([{ error: true, text: `The post file "${s.post.slice(3)}" isn't in the posts folder any more — pick another post (Machine card).` }]); return; }
@@ -1093,7 +1424,8 @@ async function runNestNow(run) {
     const sf = shapesFor(nest, g, nestOpts);
     nest = sf.nest;
     pendingShapes += sf.pending;
-    const cfg = { ...s, ...tl, thickness: g.thickness, ...(postPP(s) ? { pp: postPP(s) } : {}) };
+    const gs = settingsFor(g.material);
+    const cfg = { ...gs, ...toolsFor(g.material), thickness: g.thickness, ...(postPP(s) ? { pp: postPP(s) } : {}) };
     const mat = g.material.replace(/[^\w-]+/g, '_');
     const mkey = manualKey(key, kept);
     const sheets = nest.sheets.map((sheet, i) => {
@@ -1104,9 +1436,9 @@ async function runNestNow(run) {
       sheet.remnant && (sheet.remnant.no = rno);
       const what = sheet.remnant ? `remnant R${rno ?? '?'}` : `sheet ${i + 1} of ${nest.sheets.length}`;
       const title = `${job.name || 'Job'} | ${g.key} | ${what}`;
-      if (s.screws?.on && !sheet.screwsManual && sheet.screwsMissing) stockNotes.push(`${g.key} ${what}: room for only ${sheet.screws.length} of 5 hold-down screws — hold the rest of the sheet another way`);
-      { const bare = dadoBare(s, sheet); if (bare.length) stockNotes.push(`${g.key} ${what}: no screw within 12" of the end of a dado or rabbet across ${bare.join(', ')} — no room in the waste there (marked on the sheet); add one by hand if it matters`); }
-      if (s.screws?.on && !sheet.screwsManual && sheet.screwsInKeeper) stockNotes.push(`${g.key} ${what}: ${sheet.screwsInKeeper} hold-down screw${sheet.screwsInKeeper === 1 ? '' : 's'} had to go in the offcut being kept (no scrap in that part of the sheet) — it will have the hole${sheet.screwsInKeeper === 1 ? '' : 's'}`);
+      if (gs.screws?.on && !sheet.screwsManual && sheet.screwsMissing) stockNotes.push(`${g.key} ${what}: room for only ${sheet.screws.length} of 5 hold-down screws — hold the rest of the sheet another way`);
+      { const bare = dadoBare(gs, sheet); if (bare.length) stockNotes.push(`${g.key} ${what}: no screw within 12" of the end of a dado or rabbet across ${bare.join(', ')} — no room in the waste there (marked on the sheet); add one by hand if it matters`); }
+      if (gs.screws?.on && !sheet.screwsManual && sheet.screwsInKeeper) stockNotes.push(`${g.key} ${what}: ${sheet.screwsInKeeper} hold-down screw${sheet.screwsInKeeper === 1 ? '' : 's'} had to go in the offcut being kept (no scrap in that part of the sheet) — it will have the hole${sheet.screwsInKeeper === 1 ? '' : 's'}`);
       // sheet numbers padded (S01 … S10 sort right everywhere); see nameFiles for the screw-file pair
       const nw = Math.max(2, String(nest.sheets.length).length);
       const item = { sheet, tp: null, cfg, title, mkey, idx: i, screwChk: [], base: `${stamp}_${mat}_${g.thickness.toFixed(3)}_${sheet.remnant ? 'R' + (rno ?? 'x') : 'S' + String(i + 1).padStart(nw, '0')}`, ext, text: null, group: g };
@@ -1170,7 +1502,7 @@ function applyManualScrews(sheet, list) {
 
 const hasManualScrews = () => Object.values(job.manualScrews || {}).some((m) => Object.values(m || {}).some((l) => l?.length));
 function showScrewSettings() {
-  const auto = !!job.settings.screws?.on;
+  const auto = !!viewSettings().screws?.on;
   $('#screwF').hidden = !auto && !hasManualScrews();
   $('#screwDadosF').hidden = !auto;   // extra screws by dados: automatic screws only
 }
@@ -1834,11 +2166,12 @@ function wireMoveEdit(item, svgEl, fy) {
   // way); free grain turns in the custom-shape step (Shift: any whole degree)
   const snapTurn = (pl, want, free) => {
     const norm = (a) => ((a % 360) + 360) % 360;
-    const grain = job.settings.respectGrain !== false ? pl.part.grain : 'none';
+    const ps = settingsFor(pl.part.material);
+    const grain = ps.respectGrain !== false ? pl.part.grain : 'none';
     const pick = (list) => list.reduce((b, a) => (Math.abs(((norm(want - a) + 180) % 360) - 180) < Math.abs(((norm(want - b) + 180) % 360) - 180) ? a : b));
     if (grain === 'length') return pick([0, 180]);
     if (grain === 'width') return pick([90, 270]);
-    const step = free ? 1 : (job.settings.shapeStep || 15);
+    const step = free ? 1 : (ps.shapeStep || 15);
     return norm(Math.round(want / step) * step);
   };
   // drop a turn: the turned part where it is, or the nearest spot it fits
@@ -2563,13 +2896,15 @@ $('#openJob').onchange = async (e) => {
 async function loadJob(id) {
   try {
     const j = await api(`/api/jobs/${encodeURIComponent(id)}`);
-    job = { ...j, settings: mergeSettings(j.settings) };
+    job = { ...j, settings: mergeSettings(j.settings), slots: j.slots || {} };
+    slotSel = '*';
     delete job.grainRules;   // per-type grain rules are gone: a part's own choice, then the model
     $('#jobName').value = job.name || '';
     $('#osUrl').value = job.source?.url || '';
     results = [];
     $('#resultsCard').hidden = true;
-    showMessages([]);
+    const newer = packagesNewer();
+    showMessages(newer.length ? [{ text: 'Packages changed since this job was set up (the job keeps its own settings until you choose):', items: newer }] : []);
     renderSettings();
     renderParts();
     $('#openJob').value = job.id || '';
@@ -2639,6 +2974,11 @@ $('#postRemove').onclick = async () => {
 
 async function loadLibrary() {
   try { library = await api('/api/tools'); } catch { /* offline: defaults */ }
+  renderSettings();
+  // packages after the library (they're checked against it); a new job starts
+  // from the default package
+  await loadPackages();
+  if (!job.parts?.length && !job.id) await autoPackages();
   renderSettings();
 }
 

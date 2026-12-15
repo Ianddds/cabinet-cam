@@ -353,3 +353,16 @@ table.cut-list select.cl-kind { margin-left: 10px; font-size: 12px; padding: 1px
 .cut-stock-head input { width: 64px; margin: 0 4px; }
 table.stock-list { width: auto; min-width: min(560px, 100%); }
 table.stock-list select.cl-kind { margin: 0; }
+
+/* settings packages */
+#pkgDriftDlg { border: 1px solid var(--line, #ccc); border-radius: 8px; padding: 0; max-width: 620px; width: calc(100% - 32px); background: var(--panel, #fff); color: inherit; }
+#pkgDriftDlg::backdrop { background: rgba(0, 0, 0, 0.35); }
+.pkg-drift { border-top: 1px solid var(--line, #ddd); padding: 8px 0; }
+.pkg-drift table { border-collapse: collapse; width: 100%; margin: 4px 0; }
+.pkg-drift th, .pkg-drift td { padding: 2px 6px; text-align: left; font-size: 12px; }
+.pkg-drift th { color: #666; font-weight: normal; }
+#pkgState.changed { color: #a15c00; }
+#pkgCard .row.wrap { flex-wrap: wrap; gap: 6px; }
+.pkg-bit { border-top: 1px solid var(--line, #ddd); padding: 6px 0; }
+.pkg-bit .grid3 input.differs { outline: 2px solid #e0a040; outline-offset: -1px; }
+.slot-chip { font-weight: normal; color: #a15c00; font-size: 0.8em; }

@@ -2419,6 +2419,42 @@ function distSeg(p, a, b) {
   check(n.sheets.length >= 1 && !n.unplaced?.length && moves > 100, `STEP: parts nest and toolpath (${n.sheets.length} sheet(s), ${moves} moves)`);
 }
 
+// settings packages: a package keeps its own bit values; a library change is
+// listed (never taken quietly); a material's own settings and bits are what
+// its sheets are cut with
+{
+  const P = await import('../public/lib/packages.js');
+  const lib0 = structuredClone(DEFAULT_LIBRARY);
+  const s0 = structuredClone(DEFAULT_SETTINGS);
+  s0.onionSkin = 0.03;
+  const own = P.bitCopies(s0, lib0, []).map((t) => (t.id === s0.profileToolId ? { ...t, stepdown: 0.2 } : t));
+  const pkg = P.makePackage({ id: 'p1', name: 'Prefinish', settings: s0, tools: own, library: lib0 });
+  check(pkg.settings.onionSkin === 0.03 && !('post' in pkg.settings) && !('machine' in pkg.settings) && pkg.tools.find((t) => t.id === s0.profileToolId).stepdown === 0.2,
+    'package: cutting settings and its own bit values, no machine settings');
+  check(P.libraryDrift(pkg, lib0).length === 0, 'package: no library change, nothing asked');
+  // the package's own stepdown differs from the library on purpose: not a library change
+  const lib1 = structuredClone(lib0);
+  lib1.find((t) => t.id === s0.profileToolId).feed += 20;
+  lib1.splice(lib1.findIndex((t) => t.id === 't-14drill'), 1);
+  const d = P.libraryDrift(pkg, lib1);
+  const ch = d.find((x) => x.kind === 'changed');
+  check(d.length === 2 && ch?.changes.length === 1 && ch.changes[0].key === 'feed' && d.some((x) => x.kind === 'missing' && x.id === 't-14drill'),
+    `package: library changes listed bit by bit (${JSON.stringify(d.map((x) => [x.id, x.kind, x.changes?.map((c) => c.key)]))})`);
+  const kept = P.applyDrift(pkg, lib1, {});
+  const took = P.applyDrift(pkg, lib1, { [s0.profileToolId]: true });
+  const pk = (q) => q.tools.find((t) => t.id === s0.profileToolId);
+  check(pk(kept).feed === pk(pkg).feed && kept.updated === pkg.updated && P.libraryDrift(kept, lib1).filter((x) => x.kind === 'changed').length === 0,
+    'package: keeping its values isn\'t asked again and isn\'t an update');
+  check(pk(took).feed === pk(pkg).feed + 20 && pk(took).stepdown === 0.2, 'package: taking the library\'s change takes only what changed there');
+  // a slot that differs from its package
+  check(P.slotChanges(s0, own, pkg, lib0).length === 0, 'package: a slot as loaded is unchanged');
+  check(P.slotChanges({ ...s0, onionSkin: 0.04 }, own, pkg, lib0).join() === 'onionSkin', 'package: a changed setting shows');
+  check(P.slotChanges(s0, own.map((t) => (t.id === s0.profileToolId ? { ...t, stepdown: 0.3 } : t)), pkg, lib0).length === 1, 'package: a changed bit shows');
+  // the bits a slot cuts with: its copies over the library
+  const tl = resolveTools(s0, P.slotLibrary(lib0, P.packageTools(pkg)), []);
+  check(tl.tool.stepdown === 0.2 && resolveTools(s0, lib0, []).tool.stepdown !== 0.2, 'package: its bits are the ones cut with');
+}
+
 console.log(`\npocket lifts after first entry: ${liftTotal} across ${pocketTotal} pockets`);
 check(arcTotal > 20, `G-code uses arcs (${arcTotal} G2/G3 in the sample job)`);
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
