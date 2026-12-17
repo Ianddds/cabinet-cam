@@ -28,7 +28,7 @@ import { machineTime } from '../public/lib/machine.js';
 import { DEFAULT_SETTINGS, groupParts, mergeSettings, holdDownOf } from '../public/lib/settings.js';
 import { DEFAULT_LIBRARY, resolveTools, sharedGap } from '../public/lib/tools.js';
 import { cutListRows, cutListCSV, fraction, guessKind, linealStock, sheetStockParts, placedSize } from '../public/lib/cutlist.js';
-import { applyGrain, splitPart, carryOverrides, effectiveGrain } from '../public/lib/grain.js';
+import { applyGrain, splitPart, carryOverrides, effectiveGrain, applyCnc, materialKey } from '../public/lib/grain.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let failures = 0;
@@ -407,6 +407,34 @@ for (const g of groupParts(parts)) {
   const csv = cutListCSV(rows);
   check(csv.split('\n')[1].startsWith('Hard Maple 3/4,'), 'csv rows');
   console.log('cut list:\n' + rows.map((r) => `  ${r.qty}x ${r.part} ${fraction(r.length)} x ${fraction(r.width)} x ${fraction(r.thickness)} [${r.cabinets}]`).join('\n'));
+}
+
+// --- moving parts / materials between the CNC and the cut list ---
+{
+  const ps = structuredClone(parts);
+  const side = ps.find((p) => p.cnc !== false && p.role === 'SIDE');
+  const stile = ps.find((p) => p.cnc === false);
+  const before = cutListRows(ps).reduce((a, r) => a + r.qty, 0);
+  // one part to the cut list: off the nest, onto the cut list
+  side.cncSet = 'cut';
+  applyCnc(side);
+  check(side.cnc === false && side.include === false && side.modelCnc === true, 'part moved to the cut list is not nested');
+  check(cutListRows(ps).reduce((a, r) => a + r.qty, 0) === before + side.qty, 'moved part is on the cut list');
+  // a face frame member to the CNC
+  stile.cncSet = 'cnc';
+  applyCnc(stile);
+  check(stile.cnc === true && stile.include === true, 'cut list part moved to the CNC is nested');
+  // a whole material to the cut list
+  const key = materialKey(side);
+  const same = ps.filter((p) => materialKey(p) === key);
+  for (const p of same) { delete p.cncSet; applyCnc(p, [key]); }
+  check(same.every((p) => p.cnc === false && !p.include), `whole material (${key}) moved to the cut list`);
+  for (const p of same) applyCnc(p, []);
+  check(same.every((p) => p.cnc === p.modelCnc), 'material moved back: parts as the model has them');
+  // the moves survive a re-fetch
+  side.cncSet = 'cut';
+  const fresh = carryOverrides(ps, structuredClone(parts)).map((p) => applyCnc(p));
+  check(fresh.some((p) => (p.sourceNames || [p.name]).includes((side.sourceNames || [side.name])[0]) && p.cnc === false && p.cncSet === 'cut'), 'cut list move carried across re-fetch');
 }
 
 // --- tabs ---

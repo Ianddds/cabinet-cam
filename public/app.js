@@ -12,7 +12,7 @@ import { layoutsHTML } from './lib/printsheets.js';
 import { constructionHTML } from './lib/construction.js';
 import { moveRoom, turnTo, applyMoves, moveKey, copyAt, partKey, screwRoom } from './lib/moveparts.js';
 import { sheetLabels, remnantLabel, toZPL, labelSVG, numberPlacements } from './lib/labels.js';
-import { GRAIN_CHOICES, grainLabel, effectiveGrain, applyGrain, splitPart, carryOverrides, roleKey } from './lib/grain.js';
+import { GRAIN_CHOICES, grainLabel, effectiveGrain, applyGrain, splitPart, carryOverrides, roleKey, applyCnc, materialKey } from './lib/grain.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -182,7 +182,9 @@ function setParts(data) {
   const sameSource = job.source?.url && data.source?.url === job.source.url;
   job.parts = sameSource ? carryOverrides(job.parts, data.parts) : data.parts;
   job.places = data.places || [];
-  if (!sameSource) { job.nests = {}; job.manualScrews = {}; job.offCabinets = []; }
+  if (!sameSource) { job.nests = {}; job.manualScrews = {}; job.offCabinets = []; job.cutMats = []; }
+  // parts and materials moved to / from the cut list (new parts in a moved material follow it)
+  for (const p of job.parts) applyCnc(p, job.cutMats || []);
   if (job.cut) {
     // a cut job is a record of what was cut: new parts start a new job
     job = { ...job, id: null, cut: null, nests: {}, manualScrews: {}, name: job.name ? `${job.name} (2)` : '' };
@@ -294,13 +296,22 @@ function renderParts() {
     // tick for the whole material: all on, all off, or a dash when some are
     const on = g.parts.filter((p) => p.include).length;
     const gTick = `<input type="checkbox" data-ginc title="Tick or untick every part in ${esc(g.key)}" ${on === g.parts.length ? 'checked' : ''} ${on && on < g.parts.length ? 'data-mixed' : ''}>`;
-    rows += `<tr class="group${open ? '' : ' shut'}" data-g="${esc(g.key)}" title="Click to ${open ? 'collapse' : 'expand'}"><td class="gtick">${gTick}</td><td colspan="9"><span class="caret">${open ? '▾' : '▸'}</span> ${esc(g.key)} — ${count} pcs${open ? '' : ` <span class="muted small">(${g.parts.length} line${g.parts.length === 1 ? '' : 's'} hidden)</span>`}</td></tr>`;
+    const allCut = g.parts.every((p) => p.cnc === false);
+    const anyCut = g.parts.some((p) => p.cnc === false);
+    const matBtn = allCut
+      ? `<button class="link mini" data-mat-cnc="cnc" title="Cut every part in ${esc(g.key)} on the CNC">Back to CNC</button>`
+      : `<button class="link mini" data-mat-cnc="cut" title="Take every part in ${esc(g.key)} off the CNC and onto the cut list (parts added later in this material follow)">Move to cut list</button>`;
+    rows += `<tr class="group${open ? '' : ' shut'}" data-g="${esc(g.key)}" title="Click to ${open ? 'collapse' : 'expand'}"><td class="gtick">${gTick}</td><td colspan="8"><span class="caret">${open ? '▾' : '▸'}</span> ${esc(g.key)} — ${count} pcs${allCut ? ' <span class="badge cl">cut list</span>' : (anyCut ? ' <span class="muted small">(some on the cut list)</span>' : '')}${open ? '' : ` <span class="muted small">(${g.parts.length} line${g.parts.length === 1 ? '' : 's'} hidden)</span>`}</td><td class="gmove">${matBtn}</td></tr>`;
     if (!open) continue;
     for (const p of g.parts) {
       const i = job.parts.indexOf(p);
       const runQty = forRun(p).qty;
       const names = p.sourceNames?.length > 1 ? p.sourceNames.join('\n') : '';
-      const warn = (p.cnc === false ? '<span class="badge cl" title="Not cut on the CNC — on the cut list">cut list</span> ' : '') +
+      const moved = p.cncSet || (p.cnc === false && p.modelCnc !== false);   // differs from the model
+      const move = p.cnc === false
+        ? `<button class="link mini" data-cnc="cnc" title="Cut this part on the CNC">→ CNC</button> `
+        : `<button class="link mini" data-cnc="cut" title="Take this part off the CNC and onto the cut list">→ cut list</button> `;
+      const warn = move + (p.cnc === false ? `<span class="badge cl" title="Not cut on the CNC — on the cut list${moved ? ' (moved here in this job)' : ''}">cut list${moved ? ' *' : ''}</span> ` : '') +
         (p.untagged ? '<span class="badge" title="No cabinetPart tag">not tagged</span> ' : '') +
         (p.warnings?.length - (p.untagged ? 1 : 0) > 0 ? `<span class="badge" title="${esc(p.warnings.join('\n'))}">${p.warnings.length - (p.untagged ? 1 : 0)} warn</span>` : '');
       rows += `<tr class="${p.include && runQty > 0 ? '' : 'off'}" data-i="${i}">
@@ -546,9 +557,41 @@ $('#partsTable').addEventListener('change', (e) => {
 $('#partsTable').addEventListener('click', (e) => {
   const gr = e.target.closest('tr.group[data-g]');
   if (gr && e.target.closest('td.gtick')) return;   // the material's tick, not a collapse
+  // a whole material to the cut list or back to the CNC
+  const mm = e.target.closest('button[data-mat-cnc]');
+  if (gr && mm) {
+    const g = groupParts(job.parts).find((x) => x.key === gr.dataset.g);
+    if (!g) return;
+    commitPending();
+    const mats = new Set(job.cutMats || []);
+    if (mm.dataset.matCnc === 'cut') {
+      mats.add(g.key);
+      for (const p of g.parts) delete p.cncSet;
+    } else {
+      mats.delete(g.key);
+      // back on the CNC, also parts the model put on the cut list (face frame members...)
+      for (const p of g.parts) { if (p.modelCnc === false) p.cncSet = 'cnc'; else delete p.cncSet; }
+    }
+    job.cutMats = [...mats];
+    for (const p of g.parts) applyCnc(p, job.cutMats);
+    renderParts();
+    markStale();
+    return;
+  }
+  if (gr && e.target.closest('td.gmove')) return;
   if (gr) {
     const g = groupParts(job.parts).find((x) => x.key === gr.dataset.g);
     if (g) { groupState.set(g.key, !groupOpen(g)); renderParts(); }
+    return;
+  }
+  // a part to the cut list or back to the CNC
+  const mv = e.target.closest('button[data-cnc]');
+  if (mv) {
+    const p = job.parts[+mv.closest('tr[data-i]').dataset.i];
+    commitPending();
+    moveCnc(p, mv.dataset.cnc);
+    renderParts();
+    markStale();
     return;
   }
   if (!e.target.hasAttribute('data-split')) return;
@@ -556,6 +599,15 @@ $('#partsTable').addEventListener('click', (e) => {
   job.parts.splice(i, 1, ...splitPart(job.parts[i]));
   renderParts();
 });
+
+// One part to the cut list ('cut') or the CNC ('cnc'). Kept as an override only
+// where it differs from what the model and the material's move would give.
+function moveCnc(p, to) {
+  applyCnc(p, job.cutMats || []);
+  const byDefault = (job.cutMats || []).includes(materialKey(p)) ? false : p.modelCnc;
+  if ((to === 'cnc') === byDefault) delete p.cncSet; else p.cncSet = to;
+  applyCnc(p, job.cutMats || []);
+}
 
 // ---------- settings packages (public/lib/packages.js) ----------
 let pkgStore = normalizeStore(null);

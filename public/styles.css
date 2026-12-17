@@ -305,7 +305,8 @@ tr.group .caret { display: inline-block; width: 1em; }
   border: 1px solid color-mix(in srgb, #d9a400 60%, var(--line)); border-radius: 6px;
   background: color-mix(in srgb, #d9a400 14%, var(--panel)); color: var(--ink); font-size: 13px; }
 .stale-bar span { flex: 1; min-width: 200px; }
-tr.group td.gtick { cursor: default; }
+tr.group td.gtick, tr.group td.gmove { cursor: default; }
+tr.group td.gmove { text-align: right; white-space: nowrap; }
 
 /* busy popup while nesting / planning */
 .busy { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35); }
