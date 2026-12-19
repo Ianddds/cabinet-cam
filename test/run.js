@@ -2417,6 +2417,24 @@ function distSeg(p, a, b) {
   }
 }
 
+// a curved pocket (an arm into a rounded blob, open at the part's edge, two
+// drill holes in its floor) from the Dec 19 job: its arcs aren't corner reliefs
+// and it isn't made of straight legs, so it gets clearing rows - before the fix
+// the arcs were taken for reliefs, nothing was left to clear, and only the wall
+// passes were cut
+{
+  const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'curved-pocket.json'), 'utf8'));
+  const s0 = mergeSettings(fx.settings);
+  const tl0 = resolveTools(s0, fx.tools, fx.tools);
+  const sh = nestParts([fx.part], { ...s0.sheet, respectGrain: true }).sheets[0];
+  const tp = sheetToolpaths(sh, { ...s0, ...tl0, thickness: fx.part.thickness });
+  const rows = tp.moves.filter((m) => m.op === 'pocket' && m.z < 0).length;
+  const reliefs = tp.moves.filter((m) => m.op === 'relief').length;
+  const res = simCheck(sh, carve(sh, tp.moves, { res: 0.02, dia: tl0.tool.dia }), { dia: tl0.dadoTool.dia, profileDia: tl0.tool.dia, thickness: fx.part.thickness, holdDown: s0.holdDown });
+  check(rows > 0 && reliefs === 0 && res.uncut === 0 && res.deep === 0,
+    `curved pocket is cleared, not just walled: ${rows} clearing moves, ${reliefs} relief plunges, ${res.uncut} uncut / ${res.deep} too deep cells`);
+}
+
 // STEP import: bodies from an Onshape STEP export (a few from a vanity job,
 // cut down from the real file) read into the same parts a Part Studio gives
 {

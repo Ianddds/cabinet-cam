@@ -725,8 +725,15 @@ function centreRegion(floorIn, g, r, ext, openExtra = [], avoid = []) {
 
 // Corner reliefs (round lobes drawn for a 1/4 bit) -> where the loaded bit cuts
 // them: centre on the dado's end line, one radius in from the side wall.
+// Only real reliefs: small round lobes (drawn for a bit up to RELIEF_MAX_R) whose
+// removal leaves most of the floor. A curved pocket's arcs aren't reliefs: then
+// the floor is kept whole and gets no relief plunges.
+const RELIEF_MAX_R = 0.3;
 function reliefsOf(floor, r, warnings, label, tool) {
-  const { core, lobes } = splitLobes(floor);
+  const split = splitLobes(floor);
+  const real = split.lobes.length && split.lobes.every((lb) => lb.r <= RELIEF_MAX_R) && area(split.core) >= 0.5 * area(floor);
+  const core = real ? split.core : floor;
+  const lobes = real ? split.lobes : [];
   const plunges = [];
   for (const lb of lobes) {
     const corner = [lb.a, lb.b].filter((e) => isCornerOf(e, core));
@@ -920,7 +927,9 @@ function planGroup(pockets, g, tool, warnings, label, opts) {
     const walls = members.flatMap(({ p }) => p.walls || []);
     const rec = walls.length ? legsFromWalls(core, walls) : null;
     if (rec) fromRecords = true;
-    const legs = rec || legsOf(core);
+    // (no legs found - a curved pocket - is not a pocket of legs)
+    const found = rec || legsOf(core);
+    const legs = found && found.length ? found : null;
     const edges = finishedEdges(floor, isOpen);
     const chains = finishChains(allowed, edges, isOpen, r, ext, opts.finishClimb);
     // Chain order (legs, no finish pass): each wall pass is a straight row on the
