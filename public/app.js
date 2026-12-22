@@ -2,6 +2,7 @@ import { DEFAULT_SETTINGS, groupParts, mergeSettings, holdDownOf, usesSkin, uses
 import { carve, check, shade } from './lib/sim.js';
 import { nestParts, applySolution, nestKey, placedGeometry, partExits, rectMinus, compareKeep, dadoScrewNeeds } from './lib/nest.js';
 import { placeShapes, isShapePart, labelPoint, SHAPE_ORDERS, fullestFirst } from './lib/shapes.js';
+import { fillEarlier } from './lib/repack.js';
 import { sheetToolpaths, sheetTabs, minTabsFor, screwR, rectsOutline, screwCheck, offcutCutLines, tabOnPaths } from './lib/toolpath.js';
 import { guardFiles, screwGap, planWithScrews } from './lib/screwguard.js';
 import { post, postWithWarnings, fileExtension, SBP_MAX_TOOL, toolNumberOk } from './lib/post.js';
@@ -1514,16 +1515,20 @@ async function runNestNow(run) {
     const cfg = { ...gs, ...toolsFor(g.material), thickness: g.thickness, ...(postPP(s) ? { pp: postPP(s) } : {}) };
     const mat = g.material.replace(/[^\w-]+/g, '_');
     const mkey = manualKey(key, kept);
-    // full sheets fullest first (the most waste last, where the offcut is kept).
+    // The earlier sheets filled (plain parts from the last sheets moved into
+    // their clear space - repack.js) and the full sheets fullest first, so the
+    // waste gathers on the last sheets, where the offcuts are kept.
     // Hand edits (moves, screws, tabs) are kept by sheet number, so a layout that
-    // already has some in the old order - or was marked cut in it - keeps that
-    // order; once a layout is shown fullest first it stays that way (sheetOrder).
+    // already has some from before - or was marked cut - keeps what it had
+    // ('fullest' = reordered only); once a layout is shown filled it stays that
+    // way (sheetOrder 'packed').
     if (!sf.pending) {
       const hasManual = [job.manualMoves, job.manualScrews, job.manualTabs, job.layoutEdits].some((m) => m?.[mkey] && Object.keys(m[mkey]).length);
-      if (job.sheetOrder?.[mkey] === 'fullest' || (!job.cut && !hasManual)) {
-        nest = fullestFirst(nest);
-        if (job.sheetOrder?.[mkey] !== 'fullest') { job.sheetOrder = job.sheetOrder || {}; job.sheetOrder[mkey] = 'fullest'; }
-      }
+      const was = job.sheetOrder?.[mkey];
+      if (was === 'packed' || (!job.cut && !hasManual)) {
+        nest = fullestFirst(fillEarlier(fullestFirst(nest), nestOpts));
+        if (was !== 'packed') { job.sheetOrder = job.sheetOrder || {}; job.sheetOrder[mkey] = 'packed'; }
+      } else if (was === 'fullest') nest = fullestFirst(nest);
     }
     const sheets = nest.sheets.map((sheet, i) => {
       applyMoves(sheet, job.manualMoves?.[mkey]?.[i], { gap: cfg.commonLine ? sharedGap(cfg.tool) : cfg.sheet.spacing, remnantMin: nestOpts.remnantMin, edits: job.layoutEdits?.[mkey]?.[i], partOf: (k) => g.parts.find((p) => partKey(p) === k) });

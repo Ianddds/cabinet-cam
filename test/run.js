@@ -12,6 +12,7 @@ import { ShapeUtils, Vector2 } from '../public/lib/vendor/three/three.module.min
 import { post as postFile } from '../public/lib/post.js';
 import { inRegion, difference, offset, union, area, intersect } from '../public/lib/clip.js';
 import { SHAPE_ORDERS, placeShapes, isShapePart, fullestFirst, sheetFill } from '../public/lib/shapes.js';
+import { fillEarlier } from '../public/lib/repack.js';
 import { normalizeAll } from '../lib/parts.js';
 import { decode } from '../lib/onshape.js';
 import { nestParts as nestPartsTimed, placedGeometry, applySolution, nestKey, dadoScrewNeeds } from '../public/lib/nest.js';
@@ -1187,6 +1188,52 @@ for (const g of groupParts(parts)) {
   check(f.sheets[0] === n.sheets[1] && f.sheets[1] === n.sheets[2] && f.sheets[2] === n.sheets[4] && f.sheets[3] === n.sheets[0] && f.sheets[4] === n.sheets[3], 'fullest first: remnant first, then fullest to emptiest, ties keep their order');
   check(fullestFirst(f) === f, 'fullest first: an ordered nest is returned as it is');
   check(Math.abs(sheetFill(n.sheets[2]) - 3600 / 4608) < 1e-9, 'sheet fill: covered area over the sheet');
+}
+// filling the earlier sheets: a plain part on a later sheet moves into clear
+// space on an earlier one (a sheet left empty goes); a part with dados, a custom
+// shape or a spot on a screw stays put; moved parts keep their turn
+{
+  const o = { sheetW: 96.5, sheetH: 48.5, trim: 0.125, endTrim: 0.125, spacing: 0.45, screws: { R: 0.3 }, remnantMin: { side: 8, area: 288 } };
+  const P = (name, w, h, x, y, extra = {}) => ({ part: { name, width: w, height: h, ...extra.part }, copy: 1, label: name, x, y, rotated: !!extra.rotated, ...(extra.shape ? { shape: true, xf: { a: 0, m: false, tx: x, ty: y }, box: { x0: x, y0: y, x1: x + w, y1: y + h } } : {}) });
+  const sh = (pls, screws = []) => ({ w: 96.5, h: 48.5, trim: 0.125, trimX: 0.125, remnant: null, screws, placements: pls, offcuts: [] });
+  const n = { sheets: [sh([P('big', 60, 48, 36, 0.25)]), sh([P('small', 30, 10, 2, 2), P('dado', 30, 10, 2, 20, { part: { pockets: [{}] } })]), sh([P('turned', 20, 12, 5, 5, { rotated: true })])] };
+  const f = fillEarlier(n, o);
+  const on = (k) => f.sheets[k].placements.map((p) => p.label).sort().join(',');
+  check(on(0) === 'big,small,turned' && on(1) === 'dado' && f.sheets.length === 2, `fill earlier: plain parts move to the first sheet, the dadoed one stays, the empty sheet goes (${f.sheets.map((_, k) => on(k)).join(' | ')})`);
+  const t = f.sheets[0].placements.find((p) => p.label === 'turned');
+  check(t.rotated === true, 'fill earlier: a moved part keeps its turn (grain)');
+  // every moved part clear of the others by the spacing, inside the trim, off the screws
+  const b = (p) => { const w = p.rotated ? p.part.height : p.part.width, h = p.rotated ? p.part.width : p.part.height; return { x0: p.x, y0: p.y, x1: p.x + w, y1: p.y + h }; };
+  const gap = (A, B) => Math.max(B.x0 - A.x1, A.x0 - B.x1, B.y0 - A.y1, A.y0 - B.y1);
+  const pls = f.sheets[0].placements;
+  check(pls.every((p, i) => pls.every((q, j) => i === j || gap(b(p), b(q)) >= o.spacing - 1e-9)) && pls.every((p) => b(p).x0 >= 0.125 - 1e-9 && b(p).y0 >= 0.125 - 1e-9 && b(p).x1 <= 96.375 + 1e-9 && b(p).y1 <= 48.375 + 1e-9), 'fill earlier: moved parts keep the spacing and stay inside the trim');
+  const blocked = fillEarlier({ sheets: [sh([P('big', 60, 48, 36, 0.25)], [{ x: 15, y: 10 }, { x: 15, y: 30 }, { x: 5, y: 40 }, { x: 25, y: 40 }, { x: 5, y: 3 }, { x: 25, y: 3 }]), sh([P('small', 30, 30, 2, 2)])] }, o);
+  check(blocked.sheets.length === 2 && blocked.sheets[1].placements.length === 1, 'fill earlier: no spot on a screw');
+  const shp = fillEarlier({ sheets: [sh([P('big', 60, 48, 36, 0.25)]), sh([P('shape', 20, 10, 2, 2, { shape: true })])] }, o);
+  check(shp.sheets.length === 2, 'fill earlier: custom shapes stay where the shape fitting put them');
+  // the sample kitchen: nothing lost, nothing moved onto another part or a screw
+  const all = normalizeAll(sampleKitchen()).parts.filter((p) => p.include);
+  const s0 = structuredClone(DEFAULT_SETTINGS);
+  let bad = 0, movedN = 0, before = 0, after = 0;
+  for (const g of groupParts(applyGrain(all))) {
+    const no = { ...s0.sheet, respectGrain: true, shapeStep: 15, screws: { R: 0.3 }, remnantMin: { side: 8, area: 288 } };
+    const n0 = placeShapes(nestParts(g.parts, no), g.parts, no);
+    const n1 = fillEarlier(n0, no);
+    const cnt = (x) => x.sheets.reduce((a, q) => a + q.placements.length, 0);
+    if (cnt(n0) !== cnt(n1)) bad++;
+    before += n0.sheets.length; after += n1.sheets.length;
+    for (const [k, q] of n1.sheets.entries()) {
+      const orig = new Set((n0.sheets.find((x) => x.placements.some((p) => q.placements.includes(p)))?.placements) || []);
+      for (const p of q.placements) {
+        if (orig.has(p)) continue;
+        movedN++;
+        const B = p.box || b(p);
+        for (const r of q.placements) if (r !== p && gap(B, r.box || b(r)) < no.spacing - 1e-6) bad++;
+        for (const c of q.screws || []) if (B.x0 < c.x + 0.3 + no.spacing && c.x - 0.3 - no.spacing < B.x1 && B.y0 < c.y + 0.3 + no.spacing && c.y - 0.3 - no.spacing < B.y1) bad++;
+      }
+    }
+  }
+  check(bad === 0 && after <= before, `fill earlier on the sample kitchen: ${movedN} parts moved, sheets ${before} -> ${after}, nothing lost or overlapping`);
 }
 // wine room: same sheet count either way, but the earlier sheets get packed full
 // so the last sheet holds as little as it can and keeps the biggest offcut

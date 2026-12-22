@@ -532,7 +532,7 @@ export function placeShapes(nest, parts, opts, spots = null) {
 // less the boxes, as maximal rectangles; the keeper is the biggest one on the
 // zero corner big enough to keep, plus (as a second rectangle) the clear space past one of its
 // sides when that's at least the minimum side and half the minimum area.
-function shapeSheetKeepers(sh, boxes, min) {
+export function shapeSheetKeepers(sh, boxes, min) {
   const minus = (a, b) => {
     if (b.x >= a.x + a.w - 1e-9 || b.x + b.w <= a.x + 1e-9 || b.y >= a.y + a.h - 1e-9 || b.y + b.h <= a.y + 1e-9) return [a];
     const out = [];
