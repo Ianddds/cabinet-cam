@@ -11,7 +11,7 @@ import { cutLevels, cutMesh } from '../public/lib/exactcut.js';
 import { ShapeUtils, Vector2 } from '../public/lib/vendor/three/three.module.min.js';
 import { post as postFile } from '../public/lib/post.js';
 import { inRegion, difference, offset, union, area, intersect } from '../public/lib/clip.js';
-import { SHAPE_ORDERS, placeShapes, isShapePart } from '../public/lib/shapes.js';
+import { SHAPE_ORDERS, placeShapes, isShapePart, fullestFirst, sheetFill } from '../public/lib/shapes.js';
 import { normalizeAll } from '../lib/parts.js';
 import { decode } from '../lib/onshape.js';
 import { nestParts as nestPartsTimed, placedGeometry, applySolution, nestKey, dadoScrewNeeds } from '../public/lib/nest.js';
@@ -1177,6 +1177,33 @@ for (const g of groupParts(parts)) {
   const a = nestParts(cabinetOnly.parts, o), b = nestParts(withShapes.parts, o);
   const cab = (n) => JSON.stringify(n.sheets.map((sh) => sh.placements.map((pl) => [pl.label, +pl.x.toFixed(4), +pl.y.toFixed(4), pl.rotated])));
   check(cab(a) === cab(b), 'cabinet parts nest exactly the same with custom shapes in the job');
+}
+// fullest sheets first: remnants stay first, full sheets by how full they are,
+// ties in their old order; an already-ordered nest comes back unchanged
+{
+  const mk = (w, h, rem, parts) => ({ w, h, remnant: rem ? { id: 'r' } : null, placements: parts.map(([pw, ph]) => ({ part: { width: pw, height: ph } })) });
+  const n = { sheets: [mk(96, 48, false, [[20, 20]]), mk(40, 20, true, [[10, 10]]), mk(96, 48, false, [[90, 40]]), mk(96, 48, false, [[20, 20]]), mk(96, 48, false, [[50, 40]])] };
+  const f = fullestFirst(n);
+  check(f.sheets[0] === n.sheets[1] && f.sheets[1] === n.sheets[2] && f.sheets[2] === n.sheets[4] && f.sheets[3] === n.sheets[0] && f.sheets[4] === n.sheets[3], 'fullest first: remnant first, then fullest to emptiest, ties keep their order');
+  check(fullestFirst(f) === f, 'fullest first: an ordered nest is returned as it is');
+  check(Math.abs(sheetFill(n.sheets[2]) - 3600 / 4608) < 1e-9, 'sheet fill: covered area over the sheet');
+}
+// wine room: same sheet count either way, but the earlier sheets get packed full
+// so the last sheet holds as little as it can and keeps the biggest offcut
+{
+  const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'wine-room-shapes.json'), 'utf8'));
+  const rect = applySolution(fx.parts, fx.opts, fx.solution);
+  const n = placeShapes(rect, fx.parts, fx.opts);
+  const last = n.sheets[n.sheets.length - 1];
+  const oc = last.offcuts[0];
+  const ocArea = oc ? (oc.rects || [oc]).reduce((a, q) => a + q.w * q.h, 0) : 0;
+  check(n.unplaced.length === 0 && n.sheets.length === 3, `wine room: all shapes on 3 sheets (${n.sheets.length})`);
+  check(last.placements.length === 1, `wine room: only one shape left for the last sheet (${last.placements.length}) - the rest fit on the second`);
+  check(!!oc && oc.x === 0 && oc.y === 0 && oc.rects?.length === 2 && ocArea > 64 * 48.5, `wine room: last sheet keeps an L offcut on the zero corner (${ocArea.toFixed(0)} sq in)`);
+  // the offcut never runs into a shape
+  const sp = fx.opts.spacing;
+  const hits = (oc.rects || [oc]).some((q) => last.placements.some((pl) => q.x < pl.box.x1 + sp - 1e-6 && pl.box.x0 - sp < q.x + q.w - 1e-6 && q.y < pl.box.y1 + sp - 1e-6 && pl.box.y0 - sp < q.y + q.h - 1e-6));
+  check(!hits, 'wine room: the offcut stays clear of the shapes');
 }
 
 // --- a hole drilled through a dado's wall line (Blum Tandem hook hole at the back of

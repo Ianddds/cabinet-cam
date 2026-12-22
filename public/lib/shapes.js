@@ -470,9 +470,13 @@ export function placeShapes(nest, parts, opts, spots = null) {
       // as an obstacle: its own origin sits at (x - minx, y - miny), turned deg
       if (!replay) st.obstacles.push({ shape: { uid: t.uid, mirror: t.mirror, deg: t.deg, raw: t.raw }, ox: Math.round((x - t.minx) * SCALE), oy: Math.round((y - t.miny) * SCALE) });
     }
-    // how good: fewest left over, fewest sheets, then the shortest runs of shapes
+    // how good: fewest left over, fewest sheets, then the least put on the last
+    // sheet (earlier sheets packed fuller, so the last one's offcut is as big as
+    // it can be), then the shortest runs of shapes
     const run = states.reduce((a, s2) => a + (s2.added.length ? Math.abs(s2.ext - s2.extEnd) : 0), 0);
-    return { sheets, states, unplaced, used, order, cost: [unplaced.length, sheets.length, run] };
+    const lastSt = states[states.length - 1];
+    const onLast = lastSt ? lastSt.added.reduce((a, pl) => a + (pl.box.x1 - pl.box.x0) * (pl.box.y1 - pl.box.y0), 0) : 0;
+    return { sheets, states, unplaced, used, order, cost: [unplaced.length, sheets.length, Math.round(onLast), run] };
   };
 
   // several orders (fixed, so the same job always gives the same layout); keep the best
@@ -502,15 +506,17 @@ export function placeShapes(nest, parts, opts, spots = null) {
   const { sheets, states, unplaced, used } = best;
 
   // offcuts: what the shapes took out of the kept ones; a shapes-only sheet
-  // keeps the clear strip on the zero-corner side
+  // keeps the clear space on the zero-corner side (an L where it can)
   for (const s of states) {
     if (!s.added.length) continue;
     const sh = s.sheet;
     const boxes = s.added.map((pl) => ({ x: pl.box.x0 - sp, y: pl.box.y0 - sp, w: pl.box.x1 - pl.box.x0 + 2 * sp, h: pl.box.y1 - pl.box.y0 + 2 * sp }));
     if (sh.shapesOnly) {
-      const minX = Math.min(...sh.placements.map((pl) => pl.box.x0));
-      const strip = { x: 0, y: 0, w: Math.max(0, minX - sp), h: sh.h };
-      sh.offcuts = trimOffcuts([strip], [], min).filter((r) => r.w > 0);
+      // the clear space the shapes leave: the biggest clear rectangle (the strip
+      // on the zero-corner side) plus the clear space running on past one of
+      // its sides - above or below the shapes - as one L-shaped offcut, the way
+      // the rectangle nest keeps them (nest.js freeKeepers)
+      sh.offcuts = shapeSheetKeepers(sh, boxes, min);
       delete sh.shapesOnly;
     } else {
       sh.offcuts = trimOffcuts(sh.offcuts || [], boxes, min);
@@ -519,6 +525,48 @@ export function placeShapes(nest, parts, opts, spots = null) {
     sh.yield = sh.placements.reduce((a, pl) => a + (pl.shape ? areaOf(pl.part.outline) : pl.part.width * pl.part.height), 0) / (sh.w * sh.h);
   }
   return { ...nest, sheets, fullSheets: sheets.filter((x) => !x.remnant).length, unplaced, shapes: items.length, spots: { order: best.order, at: used, cost: best.cost, pass: best.passIndex ?? 0 } };
+}
+
+// Offcut of a sheet holding only shapes: [{ x, y, w, h, rects }] or [].
+// boxes: the shapes' boxes grown by the spacing. The free space is the sheet
+// less the boxes, as maximal rectangles; the keeper is the biggest one on the
+// zero corner big enough to keep, plus (as a second rectangle) the clear space past one of its
+// sides when that's at least the minimum side and half the minimum area.
+function shapeSheetKeepers(sh, boxes, min) {
+  const minus = (a, b) => {
+    if (b.x >= a.x + a.w - 1e-9 || b.x + b.w <= a.x + 1e-9 || b.y >= a.y + a.h - 1e-9 || b.y + b.h <= a.y + 1e-9) return [a];
+    const out = [];
+    if (b.x > a.x) out.push({ x: a.x, y: a.y, w: b.x - a.x, h: a.h });
+    if (b.x + b.w < a.x + a.w) out.push({ x: b.x + b.w, y: a.y, w: a.x + a.w - b.x - b.w, h: a.h });
+    if (b.y > a.y) out.push({ x: a.x, y: a.y, w: a.w, h: b.y - a.y });
+    if (b.y + b.h < a.y + a.h) out.push({ x: a.x, y: b.y + b.h, w: a.w, h: a.y + a.h - b.y - b.h });
+    return out;
+  };
+  const inside = (a, b) => a.x >= b.x - 1e-9 && a.y >= b.y - 1e-9 && a.x + a.w <= b.x + b.w + 1e-9 && a.y + a.h <= b.y + b.h + 1e-9;
+  let free = [{ x: 0, y: 0, w: sh.w, h: sh.h }];
+  for (const b of boxes) {
+    free = free.flatMap((r) => minus(r, b)).filter((r) => r.w > 1e-6 && r.h > 1e-6);
+    free = free.filter((r, i) => !free.some((q, j) => j !== i && inside(r, q) && (!inside(q, r) || j < i)));
+  }
+  const big = (r, area) => Math.min(r.w, r.h) >= min.side - 1e-6 && r.w * r.h >= area - 1e-6;
+  free.sort((a, b) => b.w * b.h - a.w * a.h);
+  // it keeps the stock's zero corner, like every remnant (it goes back against that corner)
+  const r = free.find((f) => f.x < 1e-6 && f.y < 1e-6 && big(f, min.area));
+  if (!r) return [];
+  let ext = null;
+  for (const f of free) {
+    if (f === r) continue;
+    const rest = minus(f, r);
+    if (rest.length !== 1 || !big(rest[0], min.area / 2)) continue;
+    // it has to share a side with r, so the two come off as one piece
+    const e2 = rest[0];
+    const touches = Math.abs(e2.x - (r.x + r.w)) < 1e-6 || Math.abs(e2.x + e2.w - r.x) < 1e-6 || Math.abs(e2.y - (r.y + r.h)) < 1e-6 || Math.abs(e2.y + e2.h - r.y) < 1e-6;
+    if (touches && (!ext || e2.w * e2.h > ext.w * ext.h)) ext = e2;
+  }
+  const rects = ext ? [r, ext] : [r];
+  const x = Math.min(...rects.map((q) => q.x)), y = Math.min(...rects.map((q) => q.y));
+  const bb = { x, y, w: Math.max(...rects.map((q) => q.x + q.w)) - x, h: Math.max(...rects.map((q) => q.y + q.h)) - y };
+  return [ext ? { ...bb, rects } : { ...r }];
 }
 
 // small fixed-seed generator (same layout every time for the same job)
@@ -534,3 +582,24 @@ function boxOf(pl) {
 
 // shared with moveparts.js (dragging parts by hand)
 export { sweep as sweepAround, clip as clipPaths, grow as growPaths, trimOffcuts, toPath, fromPath, SCALE };
+
+// How much of a sheet its parts cover (0..1): rectangles by their size, custom
+// shapes by their outline.
+export function sheetFill(sh) {
+  const a = (sh.placements || []).reduce((s, pl) => s + (pl.shape && pl.part.outline ? areaOf(pl.part.outline) : pl.part.width * pl.part.height), 0);
+  return sh.w * sh.h > 0 ? a / (sh.w * sh.h) : 0;
+}
+
+// The same nest with its full sheets in order of how full they are, fullest
+// first (remnant sheets stay first, as they were): the sheets with the most
+// waste come last, where their offcuts are the ones kept. Ties keep their order.
+// Returns the nest unchanged when the order is already that.
+export function fullestFirst(nest) {
+  const rem = [];
+  const full = [];
+  nest.sheets.forEach((sh, i) => (sh.remnant ? rem : full).push({ sh, i, f: sheetFill(sh) }));
+  const sorted = [...full].sort((a, b) => b.f - a.f > 1e-9 ? 1 : (a.f - b.f > 1e-9 ? -1 : a.i - b.i));
+  const order = [...rem, ...sorted].map((x) => x.i);
+  if (order.every((k, j) => k === j)) return nest;
+  return { ...nest, sheets: order.map((k) => nest.sheets[k]) };
+}

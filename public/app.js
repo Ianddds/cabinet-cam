@@ -1,7 +1,7 @@
 import { DEFAULT_SETTINGS, groupParts, mergeSettings, holdDownOf, usesSkin, usesTabs } from './lib/settings.js';
 import { carve, check, shade } from './lib/sim.js';
 import { nestParts, applySolution, nestKey, placedGeometry, partExits, rectMinus, compareKeep, dadoScrewNeeds } from './lib/nest.js';
-import { placeShapes, isShapePart, labelPoint, SHAPE_ORDERS } from './lib/shapes.js';
+import { placeShapes, isShapePart, labelPoint, SHAPE_ORDERS, fullestFirst } from './lib/shapes.js';
 import { sheetToolpaths, sheetTabs, minTabsFor, screwR, rectsOutline, screwCheck, offcutCutLines, tabOnPaths } from './lib/toolpath.js';
 import { guardFiles, screwGap, planWithScrews } from './lib/screwguard.js';
 import { post, postWithWarnings, fileExtension, SBP_MAX_TOOL, toolNumberOk } from './lib/post.js';
@@ -183,12 +183,12 @@ function setParts(data) {
   const sameSource = job.source?.url && data.source?.url === job.source.url;
   job.parts = sameSource ? carryOverrides(job.parts, data.parts) : data.parts;
   job.places = data.places || [];
-  if (!sameSource) { job.nests = {}; job.manualScrews = {}; job.offCabinets = []; job.cutMats = []; }
+  if (!sameSource) { job.nests = {}; job.manualScrews = {}; job.sheetOrder = {}; job.offCabinets = []; job.cutMats = []; }
   // parts and materials moved to / from the cut list (new parts in a moved material follow it)
   for (const p of job.parts) applyCnc(p, job.cutMats || []);
   if (job.cut) {
     // a cut job is a record of what was cut: new parts start a new job
-    job = { ...job, id: null, cut: null, nests: {}, manualScrews: {}, name: job.name ? `${job.name} (2)` : '' };
+    job = { ...job, id: null, cut: null, nests: {}, manualScrews: {}, sheetOrder: {}, name: job.name ? `${job.name} (2)` : '' };
     $('#jobName').value = job.name;
   }
   job.source = data.source;
@@ -1514,6 +1514,17 @@ async function runNestNow(run) {
     const cfg = { ...gs, ...toolsFor(g.material), thickness: g.thickness, ...(postPP(s) ? { pp: postPP(s) } : {}) };
     const mat = g.material.replace(/[^\w-]+/g, '_');
     const mkey = manualKey(key, kept);
+    // full sheets fullest first (the most waste last, where the offcut is kept).
+    // Hand edits (moves, screws, tabs) are kept by sheet number, so a layout that
+    // already has some in the old order - or was marked cut in it - keeps that
+    // order; once a layout is shown fullest first it stays that way (sheetOrder).
+    if (!sf.pending) {
+      const hasManual = [job.manualMoves, job.manualScrews, job.manualTabs, job.layoutEdits].some((m) => m?.[mkey] && Object.keys(m[mkey]).length);
+      if (job.sheetOrder?.[mkey] === 'fullest' || (!job.cut && !hasManual)) {
+        nest = fullestFirst(nest);
+        if (job.sheetOrder?.[mkey] !== 'fullest') { job.sheetOrder = job.sheetOrder || {}; job.sheetOrder[mkey] = 'fullest'; }
+      }
+    }
     const sheets = nest.sheets.map((sheet, i) => {
       applyMoves(sheet, job.manualMoves?.[mkey]?.[i], { gap: cfg.commonLine ? sharedGap(cfg.tool) : cfg.sheet.spacing, remnantMin: nestOpts.remnantMin, edits: job.layoutEdits?.[mkey]?.[i], partOf: (k) => g.parts.find((p) => partKey(p) === k) });
       applyManualScrews(sheet, job.manualScrews?.[mkey]?.[i]);
