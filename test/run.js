@@ -1235,6 +1235,34 @@ for (const g of groupParts(parts)) {
   }
   check(bad === 0 && after <= before, `fill earlier on the sample kitchen: ${movedN} parts moved, sheets ${before} -> ${after}, nothing lost or overlapping`);
 }
+// closet: diagonal-cut sides pair up (tall + wall, left with left, right with
+// right) - the right-hand pair only fits one way round, so sheets of shapes
+// alone are fitted again from either end and from the top or the bottom
+{
+  const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'closet-sides.json'), 'utf8'));
+  const n = placeShapes({ sheets: [], unplaced: [] }, fx.parts, fx.opts);
+  const pairs = n.sheets.filter((sh) => sh.placements.length === 2).length;
+  check(n.sheets.length === 6 && pairs === 4 && !n.unplaced.length, `closet sides: 10 sides on 6 sheets, 4 of them pairs (${n.sheets.length} sheets, ${pairs} pairs)`);
+  const again = placeShapes({ sheets: [], unplaced: [] }, fx.parts, fx.opts, n.spots);
+  const sig = (x) => JSON.stringify(x.sheets.map((sh) => sh.placements.map((pl) => [pl.label, +pl.box.x0.toFixed(3), +pl.box.y0.toFixed(3), pl.angle])));
+  check(sig(again) === sig(n), 'closet sides: the kept spots lay out the same sheets again');
+}
+// fill: a part only goes to a fuller sheet, and where it spoils the least usable space
+{
+  const o = { sheetW: 96.5, sheetH: 48.5, trim: 0.125, endTrim: 0.125, spacing: 0.45, screws: { R: 0.3 }, remnantMin: { side: 8, area: 288 } };
+  const P = (name, w, h, x, y) => ({ part: { name, width: w, height: h }, copy: 1, label: name, x, y, rotated: false });
+  const sh = (pls) => ({ w: 96.5, h: 48.5, trim: 0.125, trimX: 0.125, remnant: null, screws: [], placements: pls, offcuts: [] });
+  // two equally full sheets: nothing moves between them
+  const even = fillEarlier({ sheets: [sh([P('a', 40, 30, 1, 1)]), sh([P('b', 40, 30, 1, 1)])] }, o);
+  check(even.sheets.every((x) => x.placements.length === 1), 'fill: nothing moves between sheets that are as full as each other');
+  // the stretcher goes to the full sheet whose clear space is already broken up
+  // (a 40 x 17 corner), not the one with a clean 96 x 17 strip
+  const broken = sh([P('p1', 55, 30, 1, 1), P('p2', 40, 30, 56.5, 1), P('p3', 50, 17, 1, 31.4)]);
+  const clean = sh([P('q1', 47, 30, 1, 1), P('q2', 47, 30, 48.6, 1), P('q3', 4, 4, 92, 40)]);
+  const f = fillEarlier({ sheets: [clean, broken, sh([P('stretcher', 37, 4, 1, 1)])] }, o);
+  const where = f.sheets.findIndex((x) => x.placements.some((p) => p.label === 'stretcher'));
+  check(f.sheets.length === 2 && where === 1, `fill: a part goes where it spoils the least usable space (went to sheet ${where + 1})`);
+}
 // wine room: same sheet count either way, but the earlier sheets get packed full
 // so the last sheet holds as little as it can and keeps the biggest offcut
 {

@@ -451,6 +451,13 @@ export function placeShapes(nest, parts, opts, spots = null) {
         if (!spot) { unplaced.push({ name: it.part.name, reason: 'Does not fit on the sheet at any angle its grain allows' }); used[n] = null; continue; }
         sheets.push(blank); states.push(s); st = s;
       }
+      put(st, it, n, spot);
+    }
+    if (!replay) mergeSheets();
+    return finishPass();
+
+    // an item onto a sheet's state at a spot
+    function put(st, it, n, spot) {
       used[n] = [states.indexOf(st), spot.deg, spot.x, spot.y, spot.mirror ? 1 : 0];
       const { deg, x, y, t } = spot;
       const pl = {
@@ -462,6 +469,7 @@ export function placeShapes(nest, parts, opts, spots = null) {
         xf: { a: deg, m: !!spot.mirror, tx: x - t.minx, ty: y - t.miny },
         box: { x0: x, y0: y, x1: x + t.w, y1: y + t.h },
         shape: true,
+        item: n,
       };
       st.sheet.placements.push(pl);
       st.added.push(pl);
@@ -470,6 +478,68 @@ export function placeShapes(nest, parts, opts, spots = null) {
       // as an obstacle: its own origin sits at (x - minx, y - miny), turned deg
       if (!replay) st.obstacles.push({ shape: { uid: t.uid, mirror: t.mirror, deg: t.deg, raw: t.raw }, ox: Math.round((x - t.minx) * SCALE), oy: Math.round((y - t.miny) * SCALE) });
     }
+
+    // Sheets of shapes only, opened in this pass: their shapes are fitted again,
+    // a sheet at a time - each sheet packed from either end and from the bottom
+    // or the top, keeping the way that takes more (first fit, biggest first) -
+    // and that's kept if it needs fewer sheets. A new sheet packs its first shape
+    // into one corner, and that can leave no room for its mate (a right-hand side
+    // and its partner fit against each other only one way round).
+    function mergeSheets() {
+      const blankState = ([gx, gy]) => {
+        const blank = { w: opts.sheetW, h: opts.sheetH, trim: opts.trim, trimX: fullStock()[0].x0, screws: [], screwsMissing: opts.screws?.R ? 5 : 0, screwsThin: 0, screwsInKeeper: 0, remnant: null, placements: [], offcuts: [], offcut: null, shapesOnly: true };
+        const s2 = stateOf(blank);
+        s2.stock = fullStock();
+        s2.gx = gx;
+        s2.gy = gy;
+        s2.extEnd = gx > 0 ? Math.max(...s2.stock.map((r) => r.x1)) : Math.min(...s2.stock.map((r) => r.x0));
+        s2.ext = s2.extEnd;
+        return s2;
+      };
+      const only = states.map((s2, k) => k).filter((k) => states[k].sheet.shapesOnly && states[k].added.length && states[k].added.length === states[k].sheet.placements.length);
+      if (only.length < 2) return;
+      let left = only.flatMap((k) => states[k].added.map((pl) => pl.item)).sort((p, q) => items[q].area - items[p].area || p - q);
+      const plan = [];   // [{ gx, spots: [[item, spot]] }]
+      while (left.length) {
+        let best = null;
+        for (const gx of [[1, -1], [-1, -1], [1, 1], [-1, 1]]) {
+          const s2 = blankState(gx);
+          const spots = [];
+          let area = 0;
+          for (const k of left) {
+            if (s2.freeArea < items[k].area) continue;
+            const spot = bestSpot(s2, items[k].part, posesFor(items[k].part, opts), cache, opts);
+            if (!spot) continue;
+            spots.push([k, spot]);
+            const { x, y, t } = spot;
+            s2.obstacles.push({ shape: { uid: t.uid, mirror: t.mirror, deg: t.deg, raw: t.raw }, ox: Math.round((x - t.minx) * SCALE), oy: Math.round((y - t.miny) * SCALE) });
+            s2.ext = s2.gx > 0 ? Math.min(s2.ext, x) : Math.max(s2.ext, x + t.w);
+            s2.freeArea -= items[k].area;
+            area += items[k].area;
+          }
+          if (spots.length && (!best || area > best.area + 1e-6)) best = { gx, spots, area };
+        }
+        if (!best || plan.length >= only.length - 1) return;   // no better than what's there
+        plan.push(best);
+        const done = new Set(best.spots.map(([k]) => k));
+        left = left.filter((k) => !done.has(k));
+      }
+      // fewer sheets: the first of those sheets take the new layout, the rest go
+      for (let m = 0; m < plan.length; m++) {
+        const fresh = blankState(plan[m].gx);
+        sheets[only[m]] = fresh.sheet;
+        states[only[m]] = fresh;
+        for (const [k, spot] of plan[m].spots) put(fresh, items[k], k, spot);
+      }
+      const gone = only.slice(plan.length).sort((p, q) => q - p);
+      for (const b of gone) {
+        sheets.splice(b, 1);
+        states.splice(b, 1);
+        for (let k = 0; k < used.length; k++) if (used[k] && used[k][0] > b) used[k][0] -= 1;
+      }
+    }
+
+    function finishPass() {
     // how good: fewest left over, fewest sheets, then the least put on the last
     // sheet (earlier sheets packed fuller, so the last one's offcut is as big as
     // it can be), then the shortest runs of shapes
@@ -477,6 +547,7 @@ export function placeShapes(nest, parts, opts, spots = null) {
     const lastSt = states[states.length - 1];
     const onLast = lastSt ? lastSt.added.reduce((a, pl) => a + (pl.box.x1 - pl.box.x0) * (pl.box.y1 - pl.box.y0), 0) : 0;
     return { sheets, states, unplaced, used, order, cost: [unplaced.length, sheets.length, Math.round(onLast), run] };
+    }
   };
 
   // several orders (fixed, so the same job always gives the same layout); keep the best
