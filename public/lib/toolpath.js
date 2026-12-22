@@ -3,6 +3,7 @@
 // Z is relative to the material top (0 = top, negative = into the material);
 // the post-processor shifts it if the machine is zeroed on the table.
 import { stepoverOf, finishAllowOf } from './tools.js';
+import { moveSegs } from './screwguard.js';
 import { placedGeometry } from './nest.js';
 import { ensureCCW, ensureCW, bbox, signedArea, pointInPolygon } from './geometry.js';
 import { offset, union, intersect, difference, inRegion, area } from './clip.js';
@@ -2085,16 +2086,9 @@ export function screwCheck(sheet, moves, cfg) {
   const stock = sheet.remnant?.rects?.length > 1 ? sheet.remnant.rects : [{ x: 0, y: 0, w: W, h: H }];
   const outlines = sheet.placements.map((pl) => placedGeometry(pl).outline);
   const keepers = (sheet.offcuts || []).flatMap((oc) => (oc.rects?.length > 1 ? oc.rects : [oc]));
-  // cutting segments with the radius of the bit making them
-  const segs = [];
-  let r = 0, px = null, py = null, pz = 1;
-  for (const m of moves) {
-    if (m.toolchange) { r = (m.tool?.dia || 0) / 2; continue; }
-    if (m.x == null) continue;
-    const z = m.z ?? pz;
-    if (px != null && m.g === 1 && m.op !== 'screw' && (z < -1e-4 || pz < -1e-4)) segs.push([px, py, m.x, m.y, r]);
-    px = m.x; py = m.y; pz = z;
-  }
+  // every move below the sheet top (rapids too), with the radius of the bit
+  // making it - the same reading the guard gives the written files (screwguard.js)
+  const segs = moveSegs(moves, cfg);
   return (sheet.screws || []).map((q) => {
     const p = [q.x, q.y];
     if (!stock.some((t) => q.x >= t.x + hr - 1e-6 && q.x <= t.x + t.w - hr + 1e-6 && q.y >= t.y + hr - 1e-6 && q.y <= t.y + t.h - hr + 1e-6)) return { ok: false, why: 'off the edge of the stock' };

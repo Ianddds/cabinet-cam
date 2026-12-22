@@ -24,6 +24,8 @@ import { sheetTabs, minTabsFor, sheetToolpaths, fillHoleBites, placeTabs, legsOf
 import { postGcode, postShopBot, post as postAny, fitArcs } from '../public/lib/post.js';
 import { parsePP } from '../public/lib/vpp.js';
 import { carve, check as simCheck } from '../public/lib/sim.js';
+import { guardFiles, screwGap, planWithScrews } from '../public/lib/screwguard.js';
+import { runScrewSweep } from './screw-sweep.js';
 import { machineTime } from '../public/lib/machine.js';
 import { DEFAULT_SETTINGS, groupParts, mergeSettings, holdDownOf } from '../public/lib/settings.js';
 import { DEFAULT_LIBRARY, resolveTools, sharedGap } from '../public/lib/tools.js';
@@ -1312,6 +1314,85 @@ for (const g of groupParts(parts)) {
   check(worst.x >= 2 - 1e-6 && worst.y >= 0.5 - 1e-6, `end trim 2", edge trim 0.5": closest part to an end ${worst.x.toFixed(3)}, to a long edge ${worst.y.toFixed(3)}`);
   check(nestKey(g.parts, opts) !== nestKey(g.parts, { ...opts, endTrim: null }), 'end trim is part of the nest key');
   check(nestKey(g.parts, { ...opts, endTrim: null }) === nestKey(g.parts, { ...opts, endTrim: 0.5 }), 'end trim blank = same as edge trim');
+}
+
+// --- the screw guard: before any file is written, the files themselves are
+// read back and every move into the sheet is checked against every screw ---
+{
+  const many = normalizeAll(sampleKitchen()).parts;
+  many.forEach((p) => { p.include = p.cnc !== false; p.qty = (p.qty || 1) * 2; });
+  const s = structuredClone(DEFAULT_SETTINGS);
+  s.screws = { ...s.screws, on: true, separate: true };
+  s.commonLine = false;
+  const tl = resolveTools(s, DEFAULT_LIBRARY, []);
+  const R = screwR(s.screws);
+  const g = groupParts(many.filter((p) => p.include))[0];
+  const cfg = { ...s, ...tl, thickness: g.thickness };
+  const nOpts = { ...s.sheet, respectGrain: true, screws: { R, dados: true, gap: screwGap(s, tl) } };
+  const a = nestParts(g.parts, nOpts).sheets[0];
+  const b = nestParts(g.parts, { ...nOpts, searchTries: 3 }).sheets[0];
+  const plan = (sh) => planWithScrews(sh, cfg, { toolpaths: sheetToolpaths, check: screwCheck, checkScrews: true });
+  const filesOf = (sh, tp, screwTp = tp) => [
+    ...(screwTp.screwMoves?.length ? [{ name: 'a', kind: 'screws', text: postAny(screwTp.screwMoves, cfg, { title: 's' }) }] : []),
+    { name: 'b', kind: 'sheet', text: postAny(tp.moves, cfg, { title: 's' }) }];
+  const pa = plan(a), shA = pa.screws ? { ...a, screws: pa.screws } : a;
+  const ok = guardFiles({ sheet: shA, cfg, moves: pa.tp.moves, files: filesOf(shA, pa.tp) });
+  check(ok.ok && ok.screws.length === shA.screws.length, `screw guard: a good sheet's files pass (${ok.hits.map((h) => h.why).join('; ')})`);
+  // a re-nest whose screws weren't redone: old screws on the new layout
+  const stale = { ...b, screws: a.screws, screwsManual: true };
+  const ps = plan(stale);
+  const gs = guardFiles({ sheet: stale, cfg, moves: ps.tp.moves, files: filesOf(stale, ps.tp) });
+  const chkBad = ps.chk.some((c) => !c.ok);
+  check(!gs.ok === chkBad, `screw guard and the red marks agree on a re-nest with the old screws (guard ${gs.ok ? 'ok' : 'refuses'}, marks ${chkBad ? 'red' : 'clear'})`);
+  // the new layout's sheet file with the old layout's screw file
+  const pb = plan(b), shB = pb.screws ? { ...b, screws: pb.screws } : b;
+  const differ = shA.screws.some((q) => !shB.screws.some((p) => Math.hypot(p.x - q.x, p.y - q.y) < 0.01));
+  if (differ) {
+    const mixed = guardFiles({ sheet: shB, cfg, moves: pb.tp.moves, files: filesOf(shB, pb.tp, pa.tp) });
+    check(!mixed.ok && mixed.hits.some((h) => /doesn't have/.test(h.why)), 'screw guard: a screw file from an older layout is refused');
+  }
+  // a screw planted on a part's cut line (as if the layout moved under it)
+  const pl0 = placedGeometry(shA.placements[0]).box;
+  const onCut = { ...shA, screws: [...shA.screws, { x: pl0.x1 + 0.1, y: (pl0.y0 + pl0.y1) / 2 }], screwsManual: true };
+  const tpc = sheetToolpaths(onCut, cfg);
+  const gc = guardFiles({ sheet: onCut, cfg, moves: tpc.moves, files: filesOf(onCut, tpc) });
+  check(!gc.ok && screwCheck(onCut, tpc.moves, cfg).some((c) => !c.ok), 'screw guard: a screw on a cut line is refused and shown red');
+  // every post: the guard reads each one back the same way (no false alarms)
+  for (const post of ['fluidnc', 'linuxcnc', 'sbp']) for (const zZero of ['top', 'table']) for (const separate of [true, false]) {
+    const c2 = { ...cfg, post, zZero, screws: { ...cfg.screws, separate } };
+    const t2 = planWithScrews(a, c2, { toolpaths: sheetToolpaths, check: screwCheck, checkScrews: true });
+    const sh2 = t2.screws ? { ...a, screws: t2.screws } : a;
+    const files = [...(t2.tp.screwMoves?.length ? [{ name: 'a', kind: 'screws', text: postAny(t2.tp.screwMoves, c2, { title: 's' }) }] : []), { name: 'b', kind: 'sheet', text: postAny(t2.tp.moves, c2, { title: 's' }) }];
+    const gg = guardFiles({ sheet: sh2, cfg: c2, moves: t2.tp.moves, files, format: post === 'sbp' ? 'sbp' : 'gcode' });
+    check(gg.ok, `screw guard reads ${post} (Z0 ${zZero}, screws ${separate ? 'own file' : 'in the sheet file'}) without false alarms (${gg.hits.slice(0, 2).map((h) => h.why).join('; ')})`);
+  }
+  // a .pp post with no operator-stop block: the screw stop is a bit change
+  const ppTxt = fs.readFileSync(path.join(__dirname, 'fixtures', 'vectric-shopbot-style.pp'), 'utf8');
+  const c3 = { ...cfg, pp: parsePP(ppTxt, 'x.pp'), screws: { ...cfg.screws, separate: false } };
+  const t3 = planWithScrews(a, c3, { toolpaths: sheetToolpaths, check: screwCheck, checkScrews: true });
+  const sh3 = t3.screws ? { ...a, screws: t3.screws } : a;
+  const g3 = guardFiles({ sheet: sh3, cfg: c3, moves: t3.tp.moves, files: [{ name: 'b', kind: 'sheet', text: postAny(t3.tp.moves, c3, { title: 's' }) }], format: 'sbp' });
+  check(g3.ok && g3.screws.length === sh3.screws.length, `screw guard reads a .pp whose screw stop is a bit change (${g3.hits.slice(0, 2).map((h) => h.why).join('; ')})`);
+  // part spacing narrower than the bit: automatic screws still clear the cut
+  const s4 = { ...s, sheet: { ...s.sheet, spacing: 0.3 } };
+  const n4 = nestParts(g.parts, { ...s4.sheet, respectGrain: true, screws: { R, dados: true, gap: screwGap(s4, tl) } });
+  let bad4 = 0;
+  for (const sh of n4.sheets) {
+    const t4 = sheetToolpaths(sh, { ...cfg, sheet: s4.sheet });
+    bad4 += screwCheck(sh, t4.moves, cfg).filter((c) => !c.ok).length;
+  }
+  check(bad4 === 0, `part spacing 0.3" with a 3/8" bit: no automatic screw where the bit goes (${bad4})`);
+  // an automatic screw a cut reaches is moved clear before the files exist
+  const hitOne = { ...shA, screws: shA.screws.map((q, i) => (i === 0 ? { x: pl0.x1 + 0.1, y: (pl0.y0 + pl0.y1) / 2 } : q)) };
+  const fixed = plan(hitOne);
+  const gone = !fixed.screws?.some((q) => Math.abs(q.x - (pl0.x1 + 0.1)) < 1e-6 && Math.abs(q.y - (pl0.y0 + pl0.y1) / 2) < 1e-6);
+  check(!!fixed.screws && gone && fixed.chk.every((c) => c.ok) && /moved|left out/.test(fixed.notes.join(' ')), `an automatic screw on a cut is moved clear, or left out when there's no room (${fixed.notes.join('; ')})`);
+  // the long sweep, a quick pass of it: every kind of sheet, setting and edit
+  const sw = runScrewSweep({ rounds: 1, seed: 7, perturb: 2 });
+  check(sw.autoHits.length === 0, `screw sweep: no automatic screw is hit (${sw.autoHits.length} of ${sw.sheets} sheets; ${JSON.stringify(sw.autoHits[0]?.hits?.[0] || '')})`);
+  check(sw.disagree.length === 0, `screw sweep: whenever a file would hit a screw, the red marks say so (${sw.disagree.length})`);
+  check(sw.guardMissed.length === 0, `screw sweep: an old screw file is always refused (${sw.guardMissed.length})`);
+  console.log(`screw guard: sweep of ${sw.cases} cases, ${sw.sheets} sheets, ${sw.screws} screws; ${sw.perturbedHits} edited sheets that would hit a screw, all caught; automatic screws moved on ${sw.repaired} sheet(s)`);
 }
 
 // --- hand-placed screws: drilled even with automatic screws off, cuts keep

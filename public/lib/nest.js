@@ -150,7 +150,7 @@ function makeItems(parts, opts) {
   // (one per sheet the parts could need, plus one). They never open a sheet,
   // and are dropped again before the screws are placed.
   if (opts.screws?.R > 0) {
-    const sw = 2 * opts.screws.R + opts.spacing;
+    const sw = 2 * opts.screws.R + opts.spacing + 2 * screwExtra(opts.screws, opts.spacing);
     const area = items.reduce((a, it) => a + it.w * it.h, 0);
     const n = Math.ceil(area / ((opts.sheetW - 2 * endTrimOf(opts)) * (opts.sheetH - 2 * opts.trim))) + 1;
     for (let i = 0; i < n; i++) items.push({ screw: true, part: null, copy: i + 1, px: 0, py: 0, w: sw, h: sw, o: { normal: true, rotated: false }, key: `screw#${i + 1}` });
@@ -194,11 +194,18 @@ const THIN = 0.2;   // room to spare around a spot below this: a thin strip
 // a spot in an offcut being kept counts this much farther: a screw goes in the
 // keeper only when there's no scrap within this distance of where it wants to be
 const KEEPER_COST = 30;
-const screwSide = (ctx) => 2 * ctx.screws.R + ctx.spacing;
+// The cut next to a screw spot can be as wide as the widest bit (gap: bit plus
+// overcut), wider than the part spacing when the spacing is set below the bit's
+// width: then the spot is grown by the difference on every side, so its centre
+// stays R + gap from any part. screwOff: the centre's distance in from the
+// spot's corner.
+const screwExtra = (S, sp) => Math.max(0, (S?.gap || 0) - sp);
+const screwSide = (ctx) => 2 * ctx.screws.R + ctx.spacing + 2 * screwExtra(ctx.screws, ctx.spacing);
+const screwOff = (ctx) => ctx.screws.R + screwExtra(ctx.screws, ctx.spacing);
 // The free space a screw can go in: a copy of the bin's free rectangles, less
 // the lines that cut a keeper free (and less any screws already placed).
 function screwWork(bin, ctx, spots = []) {
-  const sp = ctx.spacing, e = 1e-6, sw = screwSide(ctx), R = ctx.screws.R;
+  const sp = ctx.spacing, e = 1e-6, sw = screwSide(ctx), C = screwOff(ctx);
   const work = new MaxRectsBin(bin.w, bin.h);
   work.free = bin.free.map((f) => ({ ...f }));
   const keepers = freeKeepers(bin, { remnantMin: ctx.remnantMin, spacing: sp });
@@ -216,14 +223,14 @@ function screwWork(bin, ctx, spots = []) {
     for (const o of kp.rects) if (o !== k) left = rectsMinus(left, o);
     for (const b of left) if (b.w > e && b.h > e) work.place(b);
   }
-  for (const q of spots) work.place({ x: q.x - R, y: q.y - R, w: sw, h: sw });
+  for (const q of spots) work.place({ x: q.x - C, y: q.y - C, w: sw, h: sw });
   return { work, keepers };
 }
 function placeScrews(bin, rects, ctx) {
   const S = ctx.screws;
   const none = { spots: [], missing: 0, thin: 0, inKeeper: 0, dist: 0, centre: 0 };
   if (!S || !rects.length) return none;
-  const R = S.R, sw = screwSide(ctx), sp = ctx.spacing, e = 1e-6;
+  const R = screwOff(ctx), sw = screwSide(ctx), sp = ctx.spacing, e = 1e-6;   // (R here: the centre in from the spot's corner)
   const { work, keepers } = screwWork(bin, ctx);
   // the area the parts take up (rects carry the spacing on their far side)
   let ux0 = Infinity, uy0 = Infinity, ux1 = -Infinity, uy1 = -Infinity;
@@ -337,7 +344,7 @@ export function dadoScrewNeeds(placements) {
   return need;
 }
 function dadoScrews(b, ctx, flip = {}) {
-  const R = ctx.screws.R, sw = screwSide(ctx);
+  const R = screwOff(ctx), sw = screwSide(ctx);   // (R: the centre in from the spot's corner)
   const spots = (b.screws?.spots || []).map((q) => ({ ...q }));
   const blocks = b.rem?.blocks || [];
   const covered = (q, list) => list.some((s) => Math.hypot(s.x - q.p[0], s.y - q.p[1]) <= q.reach);
@@ -727,7 +734,7 @@ const endTrimOf = (opts) => (Number.isFinite(opts.endTrim) && opts.endTrim >= 0 
 
 export function nestKey(parts, opts) {
   const items = makeItems(parts, opts).map((it) => `${it.key}:${it.w.toFixed(4)}x${it.h.toFixed(4)}:${it.o.normal ? 1 : 0}${it.o.rotated ? 1 : 0}`);
-  const s = [opts.sheetW, opts.sheetH, opts.trim, endTrimOf(opts) === opts.trim ? '' : `e${endTrimOf(opts)}`, opts.spacing, opts.commonLine ? 'cl' : '', opts.screws?.R > 0 ? `sc5-${opts.screws.R}${opts.screws.dados ? 'd' : ''}` : '', items.sort().join(',')].join('|');
+  const s = [opts.sheetW, opts.sheetH, opts.trim, endTrimOf(opts) === opts.trim ? '' : `e${endTrimOf(opts)}`, opts.spacing, opts.commonLine ? 'cl' : '', opts.screws?.R > 0 ? `sc5-${opts.screws.R}${opts.screws.dados ? 'd' : ''}${screwExtra(opts.screws, opts.spacing) > 0 ? `g${opts.screws.gap}` : ''}` : '', items.sort().join(',')].join('|');
   let h = 5381;
   for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
   return h.toString(36) + '-' + items.length;
@@ -756,7 +763,7 @@ function binSize(opts) {
     })
     .filter((r) => r.binW > opts.spacing && r.binH > opts.spacing)
     .sort((a, b) => remArea(b) - remArea(a) || String(a.id).localeCompare(String(b.id)));
-  const screws = opts.screws?.R > 0 ? { R: opts.screws.R } : null;
+  const screws = opts.screws?.R > 0 ? { R: opts.screws.R, gap: opts.screws.gap || 0 } : null;
   return { binW: opts.sheetW - 2 * endTrimOf(opts) + opts.spacing, binH: opts.sheetH - 2 * opts.trim + opts.spacing, remnants, commonLine: !!opts.commonLine, spacing: opts.spacing, trim: opts.trim, sheetW: opts.sheetW, screws, remnantMin: opts.remnantMin };
 }
 

@@ -3,6 +3,7 @@ import { carve, check, shade } from './lib/sim.js';
 import { nestParts, applySolution, nestKey, placedGeometry, partExits, rectMinus, compareKeep, dadoScrewNeeds } from './lib/nest.js';
 import { placeShapes, isShapePart, labelPoint, SHAPE_ORDERS } from './lib/shapes.js';
 import { sheetToolpaths, sheetTabs, minTabsFor, screwR, rectsOutline, screwCheck, offcutCutLines, tabOnPaths } from './lib/toolpath.js';
+import { guardFiles, screwGap, planWithScrews } from './lib/screwguard.js';
 import { post, postWithWarnings, fileExtension, SBP_MAX_TOOL, toolNumberOk } from './lib/post.js';
 import { parsePP } from './lib/vpp.js';
 import { DEFAULT_LIBRARY, TOOL_FIELDS, newTool, resolveTools, sharedGap, finishAllowOf } from './lib/tools.js';
@@ -1151,7 +1152,9 @@ function nestBase(mat) {
   // allowance each side), so facing edges are one roughing cut
   if (s.commonLine) { base.spacing = sharedGap(toolsFor(mat).tool); base.commonLine = true; }
   // screw hold-downs: one near each corner of the parts' area and one at its centre
-  if (s.screws?.on) base.screws = { R: screwR(s.screws), dados: s.screws.dados !== false };
+  // gap: how far a cut beside a spot can reach (the widest bit that cuts round
+  // or out of parts, plus overcut), kept clear even when the spacing is less
+  if (s.screws?.on) { const t = toolsFor(mat); base.screws = { R: screwR(s.screws), dados: s.screws.dados !== false, gap: screwGap(s, t) }; }
   return base;
 }
 function nestGroups() {
@@ -1326,15 +1329,15 @@ const busyPop = (() => {
 
 // Every sheet's toolpaths, worked out in workers (toolpath-worker.js) on all
 // cores, reporting each sheet as it's done. A sheet a worker can't do is planned
-// here instead. jobs: [{ sheet, cfg, checkScrews }] -> [{ tp, chk } | { error }]
+// here instead. Automatic screws a cut reaches are moved clear first
+// (planWithScrews). jobs: [{ sheet, cfg, checkScrews }] -> [{ tp, chk, screws, notes } | { error }]
 async function planSheets(jobs, onDone) {
   const out = new Array(jobs.length);
   let next = 0;
   let done = 0;
   const here = (k) => {
     try {
-      const tp = sheetToolpaths(jobs[k].sheet, jobs[k].cfg);
-      return { tp, chk: jobs[k].checkScrews ? screwCheck(jobs[k].sheet, tp.moves, jobs[k].cfg) : [] };
+      return planWithScrews(jobs[k].sheet, jobs[k].cfg, { toolpaths: sheetToolpaths, check: screwCheck, checkScrews: jobs[k].checkScrews });
     } catch (err) { return { error: String(err?.message || err) }; }
   };
   const lane = async () => {
@@ -1385,6 +1388,13 @@ async function planAll() {
     items.forEach((item, k) => {
       const r = planned[k];
       if (r.error) { failed.push(`${item.label || item.title}: ${r.error}`); return; }
+      // automatic screws moved off a cut: the sheet keeps them where they went
+      if (r.screws) {
+        item.sheet.screws = r.screws;
+        if (item.sheet.autoScrews) item.sheet.autoScrews.screws = r.screws;
+        item.tabView = null;
+      }
+      for (const n of r.notes || []) bad.push(`${item.label || item.title}: ${n}`);
       item.tp = r.tp;
       item.tpStale = false;
       item.screwChk = r.chk;
@@ -1626,12 +1636,16 @@ function setSheetScrews(item, list) {
 // A sheet's files: with separate screw holes, the screw file first (run it,
 // drive the screws, then the sheet's own file); otherwise just the sheet's.
 // File names: a sheet with its screw holes in their own file gets a pair that
-// lists in run order in any file list: …_S01a_screws.nc, then …_S01b.nc.
-// Otherwise just …_S01.nc. Redone whenever the sheet's toolpath is.
+// lists in run order in any file list: …_S01a_screws_K7Q2.nc, then
+// …_S01b_K7Q2.nc. The code is made from where the screws are, so the two files
+// of one layout always share it - a screw file left over from an older layout
+// (a re-nest) has a different one. Otherwise just …_S01.nc. Redone whenever the
+// sheet's toolpath is.
 function nameFiles(item) {
   const pair = item.tp?.screwMoves?.length > 0;
-  item.file = `${item.base}${pair ? 'b' : ''}.${item.ext}`;
-  item.screwFile = pair ? `${item.base}a_screws.${item.ext}` : null;
+  const tag = pair ? '_' + strHash(JSON.stringify((item.sheet.screws || []).map((q) => [+q.x.toFixed(2), +q.y.toFixed(2)]))).slice(0, 4).toUpperCase() : '';
+  item.file = `${item.base}${pair ? 'b' : ''}${tag}.${item.ext}`;
+  item.screwFile = pair ? `${item.base}a_screws${tag}.${item.ext}` : null;
 }
 const screwFileName = (item) => item.screwFile;
 function screwTextFor(item) {
@@ -1643,9 +1657,30 @@ function screwTextFor(item) {
 }
 function filesFor(item) {
   const f = [];
-  if (item.tp.screwMoves?.length) f.push({ name: screwFileName(item), text: screwTextFor(item) });
-  f.push({ name: item.file, text: textFor(item) });
+  if (item.tp.screwMoves?.length) f.push({ name: screwFileName(item), text: screwTextFor(item), kind: 'screws' });
+  f.push({ name: item.file, text: textFor(item), kind: 'sheet' });
   return f;
+}
+
+// The last check before anything is written (screwguard.js): the files exactly
+// as they'd be saved are read back and every move into the sheet is checked
+// against every hold-down screw - the sheet's and any the files drill. One bad
+// sheet and nothing is written, for any sheet; its screws turn red.
+function guardBeforeWrite(items) {
+  const bad = [];
+  for (const item of items) {
+    if (!item.tp) continue;
+    let g;
+    try { g = guardFiles({ sheet: item.sheet, cfg: item.cfg, moves: item.tp.moves, files: filesFor(item), format: item.ext === 'sbp' ? 'sbp' : 'gcode' }); }
+    catch (err) { g = { ok: false, hits: [{ x: 0, y: 0, why: `the screw check couldn't read the file (${err.message || err})` }] }; }
+    if (g.ok) continue;
+    for (const h of g.hits) bad.push(`${item.label || item.title}: screw at X${h.x.toFixed(2)} Y${h.y.toFixed(2)} - ${h.why}`);
+    item.screwChk = (item.sheet.screws || []).map((q) => { const h = g.hits.find((x) => Math.hypot(x.x - q.x, x.y - q.y) < 0.01); return h ? { ok: false, why: h.why } : { ok: true }; });
+  }
+  if (!bad.length) return true;
+  showMessages([{ error: true, text: 'Nothing was saved: a hold-down screw is where the bit goes. Move or remove the red screws, click Toolpath, then save again.', items: bad }]);
+  renderResults();
+  return false;
 }
 
 function textFor(item) {
@@ -1739,6 +1774,7 @@ function showOutFolder() {
   if (f) $('#outOpen').onclick = (e) => { e.preventDefault(); desk.openFolder(f); };
 }
 async function saveToFolder(items) {
+  if (!guardBeforeWrite(items)) return;
   const folder = outFolder() || await chooseOutFolder();
   if (!folder) return;
   const r = await desk.writeFiles(folder, items.flatMap(filesFor));
@@ -1748,12 +1784,14 @@ async function saveToFolder(items) {
 }
 showOutFolder();
 async function downloadAll() {
+  if (!guardBeforeWrite(results.flatMap((r) => r.sheets))) return;
   for (const f of results.flatMap((r) => r.sheets).flatMap(filesFor)) {
     download(f.name, f.text);
     await new Promise((r) => setTimeout(r, 350));
   }
 }
 async function downloadSheet(item) {
+  if (!guardBeforeWrite([item])) return;
   for (const f of filesFor(item)) { download(f.name, f.text); await new Promise((r) => setTimeout(r, 350)); }
 }
 const allSheets = () => results.flatMap((r) => r.sheets);
